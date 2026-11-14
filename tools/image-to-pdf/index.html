@@ -4,7 +4,6 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>画像フォルダ → PDF</title>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -438,7 +437,10 @@
       return (folderName || 'images').replace(/[\\/:*?"<>|]/g, '_').trim() || 'images';
     }
 
-    // ── PDF生成（圧縮なし：元画像をそのまま埋め込む） ──────────────
+    // ── PDF生成（JPEGは再圧縮せず元データをそのまま埋め込む） ──────────
+    // jsPDFは文書全体を1本の文字列に組み立てるため、合計数百MBの画像では
+    // ブラウザの文字列長上限を超えて失敗した。ここではPDFをBlobの部品列として
+    // 組み立て、JPEGは元のFileをそのまま部品にする（画像データをメモリに展開しない）。
     btnGenerate.addEventListener('click', async () => {
       if (!imageFiles.length) return;
       setBusy(true);
@@ -446,38 +448,20 @@
       errorMsg.textContent = '';
 
       try {
-        if (!window.jspdf?.jsPDF) throw new Error('PDFライブラリを読み込めません。通信状態を確認してください。');
-        const { jsPDF } = window.jspdf;
-        let pdf = null;
+        const writer = new PdfWriter();
 
         for (let i = 0; i < imageFiles.length; i++) {
           const file = imageFiles[i];
           progressLabel.textContent = `処理中 ${i + 1} / ${imageFiles.length}：${file.name}`;
           progressEl.value = Math.round((i / imageFiles.length) * 100);
-
-          const dataUrl = await readAsDataURL(file);
-          const img = await loadImage(dataUrl);
-          const w = img.naturalWidth, h = img.naturalHeight;
-
-          // ページは画像の縦横比そのまま（A4固定・余白なし）。元解像度を維持
-          const pw = w * PX_TO_PT, ph = h * PX_TO_PT;
-          const orientation = pw >= ph ? 'landscape' : 'portrait';
-
-          if (i === 0) {
-            pdf = new jsPDF({ unit: 'pt', compress: true, format: [pw, ph], orientation });
-          } else {
-            pdf.addPage([pw, ph], orientation);
-          }
-          // jsPDFが直接扱えないGIF/WebP/BMPはcanvasでPNGに変換する。
-          const direct = /^image\/(jpeg|png)$/.test(file.type) || /\.(jpe?g|png)$/i.test(file.name);
-          const imageData = direct ? dataUrl : imageToPng(img);
-          const fmt = /^data:image\/png/i.test(imageData) ? 'PNG' : 'JPEG';
-          pdf.addImage(imageData, fmt, 0, 0, pw, ph, undefined, 'FAST');
+          writer.addImagePage(await prepareImage(file));
         }
 
+        progressLabel.textContent = 'PDFを書き出し中…';
+        const blob = writer.finish();
         progressEl.value = 100;
-        progressLabel.textContent = '完了！ダウンロードを開始します…';
-        pdf.save(safeBaseName() + '.pdf');
+        progressLabel.textContent = `完了！ダウンロードを開始します…（${formatSize(blob.size)}）`;
+        downloadBlob(blob, safeBaseName() + '.pdf');
       } catch (err) {
         showError('PDF生成中にエラーが発生しました: ' + err.message);
         console.error(err);
@@ -541,7 +525,8 @@
       document.body.appendChild(a);
       a.click();
       a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      // 大きいファイルは保存開始まで時間がかかるため、URLは長めに保持する
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
     }
 
     function readAsDataURL(file) {
@@ -562,13 +547,210 @@
       });
     }
 
-    function imageToPng(img) {
+    function formatSize(bytes) {
+      return bytes >= 1024 ** 3 ? (bytes / 1024 ** 3).toFixed(2) + ' GB' : (bytes / 1024 ** 2).toFixed(1) + ' MB';
+    }
+
+    // ── 最小構成のPDFライター ─────────────────────────────────
+    // 部品（文字列 / Uint8Array / Blob）を順に積み、各オブジェクトの
+    // バイト位置を記録して最後に xref 表を書く。結果は Blob で返す。
+    const MAX_PAGE_PT = 14400;  // Acrobat等のページ寸法上限（200インチ）
+
+    class PdfWriter {
+      constructor() {
+        this.enc = new TextEncoder();
+        this.parts = [];
+        this.offset = 0;
+        this.xref = [];        // xref[オブジェクト番号] = バイト位置
+        this.nextId = 3;       // 1: Catalog, 2: Pages（最後に書く）
+        this.pageIds = [];
+        // "%PDF-1.4" + バイナリを含むことを示すコメント行
+        this.push('%PDF-1.4\n');
+        this.push(new Uint8Array([0x25, 0xE2, 0xE3, 0xCF, 0xD3, 0x0A]));
+      }
+
+      push(part) {
+        if (typeof part === 'string') part = this.enc.encode(part);
+        this.parts.push(part);
+        this.offset += part instanceof Blob ? part.size : part.byteLength;
+      }
+
+      dictObj(id, dict) {
+        this.xref[id] = this.offset;
+        this.push(`${id} 0 obj\n${dict}\nendobj\n`);
+      }
+
+      streamObj(id, dict, data) {
+        const len = data instanceof Blob ? data.size : data.byteLength;
+        this.xref[id] = this.offset;
+        this.push(`${id} 0 obj\n<< ${dict} /Length ${len} >>\nstream\n`);
+        this.push(data);
+        this.push('\nendstream\nendobj\n');
+      }
+
+      addImagePage(img) {
+        const imgId = this.nextId++;
+        let smask = '';
+        if (img.alpha) {
+          const alphaId = this.nextId++;
+          this.streamObj(alphaId, `/Type /XObject /Subtype /Image /Width ${img.width} /Height ${img.height} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode`, img.alpha);
+          smask = ` /SMask ${alphaId} 0 R`;
+        }
+        this.streamObj(imgId, `/Type /XObject /Subtype /Image /Width ${img.width} /Height ${img.height} /ColorSpace ${img.colorSpace} /BitsPerComponent 8 /Filter ${img.filter}${img.decode || ''}${smask}`, img.data);
+
+        // ページは画像の縦横比そのまま（余白なし）。96dpi換算、上限を超える場合だけ縮める
+        let pw = img.width * PX_TO_PT, ph = img.height * PX_TO_PT;
+        const scale = Math.min(1, MAX_PAGE_PT / Math.max(pw, ph));
+        pw = num(pw * scale); ph = num(ph * scale);
+
+        const contentId = this.nextId++;
+        this.streamObj(contentId, '', this.enc.encode(`q ${pw} 0 0 ${ph} 0 0 cm /Im0 Do Q`));
+        const pageId = this.nextId++;
+        this.dictObj(pageId, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pw} ${ph}] /Resources << /XObject << /Im0 ${imgId} 0 R >> >> /Contents ${contentId} 0 R >>`);
+        this.pageIds.push(pageId);
+      }
+
+      finish() {
+        this.dictObj(2, `<< /Type /Pages /Kids [${this.pageIds.map(id => id + ' 0 R').join(' ')}] /Count ${this.pageIds.length} >>`);
+        this.dictObj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+        const size = this.nextId;
+        const xrefStart = this.offset;
+        // 各行はちょうど20バイト（"nnnnnnnnnn ggggg n \n"）
+        let xref = `xref\n0 ${size}\n0000000000 65535 f \n`;
+        for (let id = 1; id < size; id++) xref += String(this.xref[id]).padStart(10, '0') + ' 00000 n \n';
+        xref += `trailer\n<< /Size ${size} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`;
+        this.push(xref);
+        return new Blob(this.parts, { type: 'application/pdf' });
+      }
+    }
+
+    function num(v) {
+      return String(Math.round(v * 1000) / 1000);
+    }
+
+    // ── 画像をPDF用データに変換 ─────────────────────────────────
+    // JPEG（回転情報なし・8bit）は元ファイルをそのまま DCTDecode で埋め込む。
+    // それ以外（PNG/GIF/WebP/BMP、回転情報つきJPEGなど）は canvas 経由で変換する。
+    async function prepareImage(file) {
+      const info = await readJpegInfo(file);
+      if (info?.ok) return info.image;
+      // 回転情報つきJPEG・特殊なJPEGは正立させて高品質JPEGに再エンコード
+      return rasterize(file, Boolean(info));
+    }
+
+    async function readBytes(file, start, length) {
+      return new Uint8Array(await file.slice(start, start + length).arrayBuffer());
+    }
+
+    // JPEGでなければ null。JPEGなら { ok, image } を返す（ok=false は再エンコードが必要）
+    async function readJpegInfo(file) {
+      const head = await readBytes(file, 0, 2);
+      if (head[0] !== 0xFF || head[1] !== 0xD8) return null;
+      let pos = 2, orientation = 1, adobe = false;
+      while (pos + 4 <= file.size) {
+        const m = await readBytes(file, pos, 4);
+        if (m[0] !== 0xFF) break;
+        const marker = m[1];
+        if (marker === 0xFF) { pos++; continue; }  // 詰め物バイト
+        if (marker === 0x01 || (marker >= 0xD0 && marker <= 0xD8)) { pos += 2; continue; }
+        if (marker === 0xD9 || marker === 0xDA) break;  // SOFより前に画像データ／終端
+        const len = (m[2] << 8) | m[3];
+        if (marker === 0xE1) orientation = exifOrientation(await readBytes(file, pos + 4, len - 2)) || orientation;
+        if (marker === 0xEE) adobe = new TextDecoder().decode(await readBytes(file, pos + 4, 5)) === 'Adobe';
+        if (marker === 0xC0 || marker === 0xC1 || marker === 0xC2) {
+          const s = await readBytes(file, pos + 4, 6);
+          const precision = s[0], height = (s[1] << 8) | s[2], width = (s[3] << 8) | s[4], comps = s[5];
+          const colorSpace = { 1: '/DeviceGray', 3: '/DeviceRGB', 4: '/DeviceCMYK' }[comps];
+          const ok = precision === 8 && width > 0 && height > 0 && colorSpace && orientation === 1;
+          return {
+            ok,
+            image: ok && {
+              width, height, colorSpace, filter: '/DCTDecode', data: file,
+              // AdobeのCMYK JPEGは値が反転して保存されている
+              decode: comps === 4 && adobe ? ' /Decode [1 0 1 0 1 0 1 0]' : ''
+            }
+          };
+        }
+        pos += 2 + len;
+      }
+      return { ok: false };  // JPEGだが寸法を読み取れない → ブラウザでデコードを試す
+    }
+
+    // APP1(Exif) から Orientation（1〜8）を取り出す。無ければ 0
+    function exifOrientation(seg) {
+      if (seg.length < 16 || String.fromCharCode(...seg.subarray(0, 6)) !== 'Exif\0\0') return 0;
+      const t = 6, dv = new DataView(seg.buffer, seg.byteOffset, seg.byteLength);
+      const le = seg[t] === 0x49;  // "II" = リトルエンディアン
+      const ifd = t + dv.getUint32(t + 4, le);
+      if (ifd + 2 > seg.length) return 0;
+      const count = dv.getUint16(ifd, le);
+      for (let i = 0; i < count; i++) {
+        const e = ifd + 2 + i * 12;
+        if (e + 12 > seg.length) break;
+        if (dv.getUint16(e, le) === 0x0112) return dv.getUint16(e + 8, le);
+      }
+      return 0;
+    }
+
+    // canvas で描画して変換する。asJpeg=true なら高品質JPEG、false なら可逆（Flate）でアルファも保持
+    async function rasterize(file, asJpeg) {
+      const bmp = await decodeImage(file);
+      const width = bmp.naturalWidth || bmp.width, height = bmp.naturalHeight || bmp.height;
       const canvas = document.createElement('canvas');
-      canvas.width = img.naturalWidth;
-      canvas.height = img.naturalHeight;
+      canvas.width = width;
+      canvas.height = height;
       const ctx = canvas.getContext('2d');
-      ctx.drawImage(img, 0, 0);
-      return canvas.toDataURL('image/png');
+      if (asJpeg) {
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, width, height);
+      }
+      ctx.drawImage(bmp, 0, 0);
+      bmp.close?.();
+
+      if (asJpeg) {
+        const blob = await new Promise((resolve, reject) =>
+          canvas.toBlob(b => b ? resolve(b) : reject(new Error(`${file.name} のJPEG変換に失敗しました`)), 'image/jpeg', 0.95));
+        return { width, height, colorSpace: '/DeviceRGB', filter: '/DCTDecode', data: blob };
+      }
+
+      const px = ctx.getImageData(0, 0, width, height).data;
+      const n = width * height;
+      const rgb = new Uint8Array(n * 3);
+      const alpha = new Uint8Array(n);
+      let hasAlpha = false;
+      for (let i = 0; i < n; i++) {
+        rgb[i * 3] = px[i * 4];
+        rgb[i * 3 + 1] = px[i * 4 + 1];
+        rgb[i * 3 + 2] = px[i * 4 + 2];
+        alpha[i] = px[i * 4 + 3];
+        if (alpha[i] !== 255) hasAlpha = true;
+      }
+      return {
+        width, height, colorSpace: '/DeviceRGB', filter: '/FlateDecode',
+        data: await deflate(rgb),
+        alpha: hasAlpha ? await deflate(alpha) : null
+      };
+    }
+
+    // createImageBitmap（EXIFの回転を自動適用）で読み、失敗したら <img> で読む。
+    // 一部の壊れ気味なGIFなどは <img> でしか読めない。
+    async function decodeImage(file) {
+      try {
+        return await createImageBitmap(file);
+      } catch { /* <img> で再試行 */ }
+      const url = URL.createObjectURL(file);
+      try {
+        return await loadImage(url);
+      } catch {
+        throw new Error(`${file.name} を画像として読み込めません`);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    }
+
+    // zlib形式で圧縮（PDFの FlateDecode と同じ形式）
+    function deflate(bytes) {
+      return new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate'))).blob();
     }
 
     async function compressJpeg(dataUrl) {

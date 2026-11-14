@@ -69,14 +69,23 @@ const names = ['md-folder-combiner', 'pwm-waveform-visualizer', 'image-to-pdf', 
           buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL/nwAAAABJRU5ErkJggg==', 'base64')
         });
         assert((await page.locator('#file-count').innerText()).includes('1 枚'));
-        if (await page.evaluate(() => Boolean(window.jspdf?.jsPDF && window.JSZip))) {
+        if (await page.evaluate(() => Boolean(window.JSZip))) {
           const downloadPromise = page.waitForEvent('download');
           await page.locator('#btn-generate').click();
           const download = await downloadPromise;
           assert(download.suggestedFilename().endsWith('.pdf'));
           assert(fs.statSync(await download.path()).size > 100);
-          pdfBuffer = Buffer.from(await page.evaluate(() => Array.from(
-            new Uint8Array(new window.jspdf.jsPDF().output('arraybuffer')))));
+          // pdf-to-image 用に A4 相当（96dpiで794px幅）の1ページPDFをツール自身のライターで作る
+          pdfBuffer = Buffer.from(await page.evaluate(async () => {
+            const canvas = document.createElement('canvas');
+            canvas.width = 794; canvas.height = 1123;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, 794, 1123);
+            const jpeg = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.9));
+            const writer = new PdfWriter();
+            writer.addImagePage(await prepareImage(new File([jpeg], 'a4.jpg', { type: 'image/jpeg' })));
+            return Array.from(new Uint8Array(await writer.finish().arrayBuffer()));
+          }));
           const zipPromise = page.waitForEvent('download');
           await page.locator('#btn-compress').click();
           const zipDownload = await zipPromise;
