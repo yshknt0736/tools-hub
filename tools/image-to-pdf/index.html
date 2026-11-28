@@ -69,9 +69,7 @@
       margin-top: 0.5rem;
     }
 
-    #file-input {
-      display: none;
-    }
+    #file-input,
     #images-input { display: none; }
     #choose-images { margin-top: 1rem; padding: .55rem 1rem; border: 1px solid #b7c4d2; border-radius: 9px; color: #294f77; background: #f7faff; cursor: pointer; }
     #choose-images:hover { background: #e9f2ff; }
@@ -120,6 +118,39 @@
       text-align: right;
     }
 
+    .ocr-toggle {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.6rem;
+      background: #fff;
+      border: 1px solid #e8eaf0;
+      border-radius: 12px;
+      padding: 0.9rem 1rem;
+      margin-bottom: 1rem;
+      cursor: pointer;
+      font-size: 0.9rem;
+      font-weight: 600;
+      line-height: 1.4;
+      color: #333;
+    }
+
+    .ocr-toggle input {
+      margin-top: 0.15rem;
+      width: 1.1rem;
+      height: 1.1rem;
+      flex-shrink: 0;
+      cursor: pointer;
+      accent-color: #4f6ef7;
+    }
+
+    .ocr-toggle-hint {
+      display: block;
+      margin-top: 0.2rem;
+      font-size: 0.75rem;
+      font-weight: 400;
+      color: #999;
+    }
+
     #progress-wrap {
       display: none;
       margin-bottom: 1rem;
@@ -143,28 +174,10 @@
       text-align: center;
     }
 
-    #btn-generate {
-      width: 100%;
-      padding: 0.85rem;
-      background: #4f6ef7;
-      color: #fff;
-      border: none;
-      border-radius: 10px;
-      font-size: 1rem;
-      font-weight: 600;
-      cursor: pointer;
-      transition: background 0.15s, transform 0.1s;
-    }
-
-    #btn-generate:hover { background: #3a58e0; }
-    #btn-generate:active { transform: scale(0.98); }
-    #btn-generate:disabled { background: #b0b8c8; cursor: not-allowed; transform: none; }
-
+    #btn-generate,
     #btn-compress {
       width: 100%;
-      margin-top: 0.6rem;
       padding: 0.85rem;
-      background: #0ca678;
       color: #fff;
       border: none;
       border-radius: 10px;
@@ -174,8 +187,13 @@
       transition: background 0.15s, transform 0.1s;
     }
 
+    #btn-generate { background: #4f6ef7; }
+    #btn-generate:hover { background: #3a58e0; }
+    #btn-compress { margin-top: 0.6rem; background: #0ca678; }
     #btn-compress:hover { background: #099268; }
+    #btn-generate:active,
     #btn-compress:active { transform: scale(0.98); }
+    #btn-generate:disabled,
     #btn-compress:disabled { background: #b0b8c8; cursor: not-allowed; transform: none; }
 
     #btn-reset {
@@ -205,7 +223,7 @@
 <body class="conversion-tool">
   <a class="hub-nav" href="../../">← ToolsHub</a>
   <h1>画像フォルダ → PDF / 圧縮</h1>
-  <p class="subtitle">画像を自然順にまとめてPDF化。JPEG圧縮ZIPも作れます（ファイルは端末内で処理）。</p>
+  <p class="subtitle">画像を自然順にまとめてPDF化。OCRで文字を検索できるPDFや、JPEG圧縮ZIPも作れます（ファイルは端末内で処理）。</p>
 
   <div id="drop-zone" role="button" tabindex="0" aria-label="画像フォルダを選択">
     <span class="icon">🗂️</span>
@@ -222,6 +240,13 @@
       <div id="file-items"></div>
     </div>
     <div class="file-count" id="file-count"></div>
+    <label class="ocr-toggle">
+      <input type="checkbox" id="ocr-checkbox">
+      <span>
+        OCR（文字認識）を有効にする
+        <span class="ocr-toggle-hint">PDFに検索・コピーできる文字を埋め込み、認識結果をMarkdown(.md)でも保存します。日本語のみ。処理は遅く、初回は辞書データ取得のためネット接続が必要です。</span>
+      </span>
+    </label>
     <div id="progress-wrap">
       <progress id="progress" value="0" max="100"></progress>
       <div class="progress-label" id="progress-label">処理中...</div>
@@ -233,31 +258,43 @@
   </div>
 
   <script>
-    const SUPPORTED = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/bmp'];
+    // ── 設定 ─────────────────────────────────────────────
+    const SUPPORTED_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/bmp'];
     const SUPPORTED_EXT = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'];
+    const PX_TO_PT = 72 / 96;        // 96dpi のピクセルを PDF のポイント(1/72inch)へ換算
+    const MAX_PAGE_PT = 14400;       // Acrobat等のページ寸法上限（200インチ）
+    const PDF_JPEG_QUALITY = 0.95;   // 回転情報つきJPEGなどをPDF用に再エンコードするときの品質
+    const ZIP_JPEG_QUALITY = 0.88;   // ZIP圧縮でJPEGを再エンコードするときの品質
+    const TESSERACT_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+    const OCR_LANG = 'jpn';
 
-    function isSupportedImage(file) {
-      if (file.type && SUPPORTED.includes(file.type)) return true;
-      const ext = file.name.split('.').pop().toLowerCase();
-      return SUPPORTED_EXT.includes(ext);
-    }
-    const dropZone = document.getElementById('drop-zone');
-    const fileInput = document.getElementById('file-input');
-    const imagesInput = document.getElementById('images-input');
-    const chooseImages = document.getElementById('choose-images');
-    const statusEl = document.getElementById('status');
-    const fileItemsEl = document.getElementById('file-items');
-    const fileCountEl = document.getElementById('file-count');
-    const progressWrap = document.getElementById('progress-wrap');
-    const progressEl = document.getElementById('progress');
-    const progressLabel = document.getElementById('progress-label');
-    const btnGenerate = document.getElementById('btn-generate');
-    const btnCompress = document.getElementById('btn-compress');
-    const btnReset = document.getElementById('btn-reset');
-    const errorMsg = document.getElementById('error-msg');
+    // ── 画面要素と状態 ───────────────────────────────────────
+    const $ = id => document.getElementById(id);
+    const dropZone = $('drop-zone');
+    const fileInput = $('file-input');
+    const imagesInput = $('images-input');
+    const chooseImages = $('choose-images');
+    const statusEl = $('status');
+    const fileItemsEl = $('file-items');
+    const fileCountEl = $('file-count');
+    const ocrCheckbox = $('ocr-checkbox');
+    const progressWrap = $('progress-wrap');
+    const progressEl = $('progress');
+    const progressLabel = $('progress-label');
+    const btnGenerate = $('btn-generate');
+    const btnCompress = $('btn-compress');
+    const btnReset = $('btn-reset');
+    const errorMsg = $('error-msg');
 
     let imageFiles = [];
-    let folderName = '';
+    let folderName = '';     // PDF・ZIPのファイル名に使う
+    let skippedCount = 0;    // 読み取れずに飛ばしたファイル数
+
+    // ── 画像の選択 ───────────────────────────────────────────
+    function isSupportedImage(file) {
+      if (file.type && SUPPORTED_TYPES.includes(file.type)) return true;
+      return SUPPORTED_EXT.includes(file.name.split('.').pop().toLowerCase());
+    }
 
     dropZone.addEventListener('click', e => {
       if (e.target !== chooseImages && e.target !== fileInput && e.target !== imagesInput) fileInput.click();
@@ -266,44 +303,11 @@
       if (e.target === dropZone && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); fileInput.click(); }
     });
     chooseImages.addEventListener('click', e => { e.stopPropagation(); imagesInput.click(); });
+
     imagesInput.addEventListener('change', () => {
       folderName = '';
       skippedCount = 0;
       setFiles(Array.from(imagesInput.files));
-    });
-
-    dropZone.addEventListener('dragover', e => {
-      e.preventDefault();
-      dropZone.classList.add('drag-over');
-    });
-
-    dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag-over'));
-
-    dropZone.addEventListener('drop', e => {
-      e.preventDefault();
-      dropZone.classList.remove('drag-over');
-      const items = e.dataTransfer.items;
-      // entries は drop イベント中に同期取得する必要がある
-      const entries = [];
-      if (items) {
-        for (const item of items) {
-          const entry = item.webkitGetAsEntry?.();
-          if (entry) entries.push(entry);
-        }
-      }
-
-      skippedCount = 0;
-      if (entries.length) {
-        // ドロップされた最上位ディレクトリ名をPDF名に使う
-        const dir = entries.find(en => en.isDirectory);
-        folderName = dir ? dir.name : '';
-        collectFromEntries(entries).catch(err => dropZoneError('フォルダを読み取れません: ' + err.message));
-      } else {
-        // フォルダ走査が使えない環境向けのフォールバック
-        folderName = '';
-        const files = Array.from(e.dataTransfer.files || []).filter(isSupportedImage);
-        setFiles(files);
-      }
     });
 
     fileInput.addEventListener('change', () => {
@@ -311,55 +315,67 @@
       // webkitRelativePath の先頭セグメントが選択フォルダ名
       const rel = files[0]?.webkitRelativePath || '';
       folderName = rel.includes('/') ? rel.split('/')[0] : '';
+      skippedCount = 0;
       setFiles(files);
+    });
+
+    dropZone.addEventListener('dragover', e => {
+      e.preventDefault();
+      dropZone.classList.add('drag-over');
+    });
+    dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag-over'));
+
+    dropZone.addEventListener('drop', e => {
+      e.preventDefault();
+      dropZone.classList.remove('drag-over');
+      // entries は drop イベント中に同期取得する必要がある
+      const entries = Array.from(e.dataTransfer.items || [], item => item.webkitGetAsEntry?.()).filter(Boolean);
+      skippedCount = 0;
+      if (entries.length) {
+        // ドロップされた最上位ディレクトリ名をファイル名に使う
+        folderName = entries.find(en => en.isDirectory)?.name || '';
+        collectFromEntries(entries).catch(err => dropZoneError('フォルダを読み取れません: ' + err.message));
+      } else {
+        // フォルダ走査が使えない環境向けのフォールバック
+        folderName = '';
+        setFiles(Array.from(e.dataTransfer.files || []));
+      }
     });
 
     async function collectFromEntries(entries) {
       const files = [];
-      for (const entry of entries) {
-        await traverseEntry(entry, files);
-      }
+      for (const entry of entries) await traverseEntry(entry, files);
       setFiles(files);
     }
 
-    let skippedCount = 0;
-
-    function traverseEntry(entry, files) {
-      return new Promise(resolve => {
-        if (entry.isFile) {
-          // エラーコールバックを必ず渡す（iCloud等のクラウド専用ファイルで
-          // 成功コールバックが発火せずハングするのを防ぐ）
-          entry.file(
-            file => {
-              if (isSupportedImage(file)) files.push(file);
-              resolve();
-            },
-            err => {
-              console.warn('file() failed:', entry.name, err);
-              skippedCount++;
-              resolve();
-            }
-          );
-        } else if (entry.isDirectory) {
-          const reader = entry.createReader();
-          const readAll = (cb) => {
-            reader.readEntries(
-              async results => {
-                if (!results.length) { cb(); return; }
-                for (const e of results) await traverseEntry(e, files);
-                readAll(cb);
-              },
-              err => {
-                console.warn('readEntries failed:', entry.name, err);
-                cb();
-              }
-            );
-          };
-          readAll(resolve);
-        } else {
-          resolve();
+    async function traverseEntry(entry, files) {
+      if (entry.isFile) {
+        const file = await entryToFile(entry);
+        if (file && isSupportedImage(file)) files.push(file);
+      } else if (entry.isDirectory) {
+        // readEntries は1回で全件を返さないため、空になるまで繰り返す
+        const reader = entry.createReader();
+        for (let batch; (batch = await readEntryBatch(reader, entry.name)).length;) {
+          for (const child of batch) await traverseEntry(child, files);
         }
-      });
+      }
+    }
+
+    // エラーコールバックを必ず渡す（iCloud等のクラウド専用ファイルで
+    // 成功コールバックが発火せずハングするのを防ぐ）
+    function entryToFile(entry) {
+      return new Promise(resolve => entry.file(resolve, err => {
+        console.warn('file() failed:', entry.name, err);
+        skippedCount++;
+        resolve(null);
+      }));
+    }
+
+    function readEntryBatch(reader, dirName) {
+      return new Promise(resolve => reader.readEntries(resolve, err => {
+        console.warn('readEntries failed:', dirName, err);
+        resolve([]);
+      }));
     }
 
     function naturalCompare(a, b) {
@@ -383,7 +399,7 @@
       fileItemsEl.replaceChildren(...imageFiles.map(file => {
         const row = document.createElement('div');
         row.className = 'file-item';
-        row.textContent = file.webkitRelativePath || file.name;
+        row.textContent = displayName(file);
         return row;
       }));
       fileCountEl.textContent = skippedCount
@@ -395,8 +411,13 @@
       progressWrap.style.display = 'none';
     }
 
+    function displayName(file) {
+      return file.webkitRelativePath || file.name;
+    }
+
+    // ── 画面の共通処理 ───────────────────────────────────────
     function dropZoneError(msg) {
-      let el = document.getElementById('dz-error');
+      let el = $('dz-error');
       if (!el) {
         el = document.createElement('div');
         el.id = 'dz-error';
@@ -407,9 +428,35 @@
       el.textContent = msg;
     }
 
-    function showError(msg) {
-      errorMsg.textContent = msg;
+    function setBusy(busy) {
+      for (const el of [btnGenerate, btnCompress, btnReset, ocrCheckbox]) el.disabled = busy;
     }
+
+    // done は小数も可（OCRの途中経過）。label を省略すると文言は変えない
+    function setProgress(done, total, label) {
+      progressEl.value = Math.round((done / total) * 100);
+      if (label !== undefined) progressLabel.textContent = label;
+    }
+
+    // ボタン処理の共通部分：多重実行の防止・進捗の表示・エラーの表示
+    async function runTask(errorPrefix, task) {
+      if (!imageFiles.length) return;
+      setBusy(true);
+      progressWrap.style.display = 'block';
+      progressEl.value = 0;
+      errorMsg.textContent = '';
+      try {
+        await task();
+      } catch (err) {
+        errorMsg.textContent = `${errorPrefix}: ${err.message}`;
+        console.error(err);
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    btnGenerate.addEventListener('click', () => runTask('PDF生成中にエラーが発生しました', generatePdf));
+    btnCompress.addEventListener('click', () => runTask('画像圧縮中にエラーが発生しました', compressToZip));
 
     btnReset.addEventListener('click', () => {
       imageFiles = [];
@@ -418,104 +465,13 @@
       dropZone.style.display = '';
       statusEl.style.display = 'none';
       errorMsg.textContent = '';
-      btnGenerate.disabled = false;
-      btnCompress.disabled = false;
-      document.getElementById('dz-error')?.remove();
+      setBusy(false);
+      $('dz-error')?.remove();
     });
-
-    // JPEGのみ再エンコードする。PNG/GIF/WebP/BMPは透明度やアニメーションを保つため原本を維持。
-    const JPEG_QUALITY = 0.88;
-    const PX_TO_PT = 72 / 96;   // 96dpi のピクセルを PDF のポイント(1/72inch)へ変換
-
-    function setBusy(busy) {
-      btnGenerate.disabled = busy;
-      btnCompress.disabled = busy;
-      btnReset.disabled = busy;
-    }
 
     function safeBaseName() {
       return (folderName || 'images').replace(/[\\/:*?"<>|]/g, '_').trim() || 'images';
     }
-
-    // ── PDF生成（JPEGは再圧縮せず元データをそのまま埋め込む） ──────────
-    // jsPDFは文書全体を1本の文字列に組み立てるため、合計数百MBの画像では
-    // ブラウザの文字列長上限を超えて失敗した。ここではPDFをBlobの部品列として
-    // 組み立て、JPEGは元のFileをそのまま部品にする（画像データをメモリに展開しない）。
-    btnGenerate.addEventListener('click', async () => {
-      if (!imageFiles.length) return;
-      setBusy(true);
-      progressWrap.style.display = 'block';
-      errorMsg.textContent = '';
-
-      try {
-        const writer = new PdfWriter();
-
-        for (let i = 0; i < imageFiles.length; i++) {
-          const file = imageFiles[i];
-          progressLabel.textContent = `処理中 ${i + 1} / ${imageFiles.length}：${file.name}`;
-          progressEl.value = Math.round((i / imageFiles.length) * 100);
-          writer.addImagePage(await prepareImage(file));
-        }
-
-        progressLabel.textContent = 'PDFを書き出し中…';
-        const blob = writer.finish();
-        progressEl.value = 100;
-        progressLabel.textContent = `完了！ダウンロードを開始します…（${formatSize(blob.size)}）`;
-        downloadBlob(blob, safeBaseName() + '.pdf');
-      } catch (err) {
-        showError('PDF生成中にエラーが発生しました: ' + err.message);
-        console.error(err);
-      } finally {
-        setBusy(false);
-      }
-    });
-
-    // ── 画像圧縮（リサイズ＋高品質JPEG）→ ZIPでまとめてダウンロード ──
-    btnCompress.addEventListener('click', async () => {
-      if (!imageFiles.length) return;
-      setBusy(true);
-      progressWrap.style.display = 'block';
-      errorMsg.textContent = '';
-
-      try {
-        if (!window.JSZip) throw new Error('ZIPライブラリを読み込めません。通信状態を確認してください。');
-        const zip = new JSZip();
-        const usedNames = new Set();
-
-        for (let i = 0; i < imageFiles.length; i++) {
-          const file = imageFiles[i];
-          progressLabel.textContent = `圧縮中 ${i + 1} / ${imageFiles.length}：${file.name}`;
-          progressEl.value = Math.round((i / imageFiles.length) * 100);
-
-          let content = file;
-          let name = file.name;
-          if (/\.(jpe?g)$/i.test(file.name) || file.type === 'image/jpeg') {
-            const candidate = await compressJpeg(await readAsDataURL(file));
-            if (candidate.size < file.size) {
-              content = candidate;
-              name = file.name.replace(/\.[^.]+$/, '') + '.jpg';
-            }
-          }
-          const stem = name.replace(/\.[^.]+$/, '');
-          const ext = name.slice(stem.length);
-          let n = 1;
-          while (usedNames.has(name.toLowerCase())) name = `${stem}_${n++}${ext}`;
-          usedNames.add(name.toLowerCase());
-          zip.file(name, content);
-        }
-
-        progressLabel.textContent = 'ZIPを作成中…';
-        const blob = await zip.generateAsync({ type: 'blob' });
-        progressEl.value = 100;
-        progressLabel.textContent = '完了！ダウンロードを開始します…';
-        downloadBlob(blob, safeBaseName() + '_compressed.zip');
-      } catch (err) {
-        showError('画像圧縮中にエラーが発生しました: ' + err.message);
-        console.error(err);
-      } finally {
-        setBusy(false);
-      }
-    });
 
     function downloadBlob(blob, filename) {
       const url = URL.createObjectURL(blob);
@@ -529,41 +485,172 @@
       setTimeout(() => URL.revokeObjectURL(url), 60000);
     }
 
-    function readAsDataURL(file) {
-      return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = e => resolve(e.target.result);
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-      });
-    }
-
-    function loadImage(dataUrl) {
-      return new Promise((resolve, reject) => {
-        const img = new Image();
-        img.onload = () => resolve(img);
-        img.onerror = reject;
-        img.src = dataUrl;
-      });
-    }
-
     function formatSize(bytes) {
       return bytes >= 1024 ** 3 ? (bytes / 1024 ** 3).toFixed(2) + ' GB' : (bytes / 1024 ** 2).toFixed(1) + ' MB';
+    }
+
+    // ── PDF生成 ───────────────────────────────────────────
+    // jsPDFは文書全体を1本の文字列に組み立てるため、合計数百MBの画像では
+    // ブラウザの文字列長上限を超えて失敗した。ここではPDFをBlobの部品列として
+    // 組み立て、JPEGは元のFileをそのまま部品にする（画像データをメモリに展開しない）。
+    // OCR ON のときは、同じページに透明な文字を重ね、認識結果をMarkdownでも保存する。
+    async function generatePdf() {
+      const ocr = ocrCheckbox.checked ? await startOcr() : null;
+      try {
+        const writer = new PdfWriter(ocr && await glyphlessFont());
+        const pages = [];   // Markdown 用の認識結果
+        const total = imageFiles.length;
+
+        for (let i = 0; i < total; i++) {
+          const file = imageFiles[i];
+          setProgress(i, total, `${ocr ? 'OCR処理中' : '処理中'} ${i + 1} / ${total}：${file.name}`);
+          const image = await prepareImage(file);
+          let text = null;
+          if (ocr) {
+            text = await ocr.recognize(file, p => setProgress(i + p, total));
+            pages.push({ name: displayName(file), paragraphs: text.paragraphs });
+          }
+          writer.addImagePage(image, text);
+        }
+
+        setProgress(total, total, 'PDFを書き出し中…');
+        const blob = writer.finish();
+        const base = safeBaseName();
+        downloadBlob(blob, base + '.pdf');
+        if (ocr) downloadBlob(new Blob([toMarkdown(base, pages)], { type: 'text/markdown;charset=utf-8' }), base + '.md');
+        progressLabel.textContent = `完了！ダウンロードを開始します…（PDF ${formatSize(blob.size)}${ocr ? '＋認識結果 .md' : ''}）`;
+      } finally {
+        await ocr?.terminate();
+      }
+    }
+
+    // ── 画像圧縮 → ZIPでまとめてダウンロード ─────────────────────
+    // JPEGのみ再エンコードする。PNG/GIF/WebP/BMPは透明度やアニメーションを保つため原本を維持。
+    async function compressToZip() {
+      if (!window.JSZip) throw new Error('ZIPライブラリを読み込めません。通信状態を確認してください。');
+      const zip = new JSZip();
+      const usedNames = new Set();
+      const total = imageFiles.length;
+
+      for (let i = 0; i < total; i++) {
+        const file = imageFiles[i];
+        setProgress(i, total, `圧縮中 ${i + 1} / ${total}：${file.name}`);
+        let content = file;
+        let name = file.name;
+        if (/\.(jpe?g)$/i.test(file.name) || file.type === 'image/jpeg') {
+          const candidate = await canvasToJpeg(await drawToCanvas(file), ZIP_JPEG_QUALITY, file.name);
+          if (candidate.size < file.size) {
+            content = candidate;
+            name = file.name.replace(/\.[^.]+$/, '') + '.jpg';
+          }
+        }
+        zip.file(uniqueName(name, usedNames), content);
+      }
+
+      progressLabel.textContent = 'ZIPを作成中…';
+      const blob = await zip.generateAsync({ type: 'blob' });
+      setProgress(total, total, '完了！ダウンロードを開始します…');
+      downloadBlob(blob, safeBaseName() + '_compressed.zip');
+    }
+
+    // 大文字小文字を区別しないファイルシステムでも衝突しない名前にする
+    function uniqueName(name, used) {
+      const stem = name.replace(/\.[^.]+$/, '');
+      const ext = name.slice(stem.length);
+      for (let n = 1; used.has(name.toLowerCase()); n++) name = `${stem}_${n}${ext}`;
+      used.add(name.toLowerCase());
+      return name;
+    }
+
+    // ── OCR（Tesseract.js・日本語） ─────────────────────────────
+    // 文字の認識だけをTesseractに任せ、透明テキスト層は PdfWriter が書く。
+    // ライブラリと辞書データはOCR ON時にだけ読み込む（認識自体は端末内で実行）。
+    let tesseractLoading = null;
+
+    function loadTesseract() {
+      tesseractLoading ??= new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = TESSERACT_URL;
+        script.onload = () => resolve(window.Tesseract);
+        script.onerror = () => {
+          tesseractLoading = null;   // 次回のクリックで再試行できるようにする
+          script.remove();
+          reject(new Error('OCRライブラリを読み込めません。ネット接続を確認してください。'));
+        };
+        document.head.appendChild(script);
+      });
+      return tesseractLoading;
+    }
+
+    async function startOcr() {
+      progressLabel.textContent = 'OCRエンジンを準備中…（初回は辞書データのダウンロードに時間がかかります）';
+      const Tesseract = await loadTesseract();
+      let onProgress = null;
+      const worker = await Tesseract.createWorker(OCR_LANG, 1, {
+        logger: m => { if (m.status === 'recognizing text') onProgress?.(m.progress); }
+      });
+      // 和文の文字間に余計な空白が入るのを抑える
+      await worker.setParameters({ preserve_interword_spaces: '1' });
+
+      return {
+        // 戻り値：{ width, height, paragraphs: [[{ text, bbox }...]...] }（座標は認識に使った画像のピクセル）
+        async recognize(file, progress) {
+          const canvas = await drawToCanvas(file, '#fff');   // 透明部分は白にして認識させる
+          onProgress = progress;
+          try {
+            const { data } = await worker.recognize(canvas, {}, { text: true, blocks: true });
+            return { width: canvas.width, height: canvas.height, paragraphs: extractParagraphs(data) };
+          } finally {
+            onProgress = null;
+            canvas.width = canvas.height = 0;   // 大きな画像のメモリを早めに手放す
+          }
+        },
+        terminate: () => worker.terminate()
+      };
+    }
+
+    // Tesseractの結果を「段落 → 行 { text, bbox }」に整える
+    function extractParagraphs(data) {
+      const paragraphs = data.blocks
+        ? data.blocks.flatMap(block => block.paragraphs.map(p => p.lines))
+        : [data.lines || []];
+      return paragraphs
+        .map(lines => lines.map(line => ({ text: tidyOcrText(line.text), bbox: line.bbox })).filter(line => line.text))
+        .filter(lines => lines.length);
+    }
+
+    // 和文の文字と文字の間に入る空白を詰め、前後の空白を落とす
+    const CJK = '[\\u3000-\\u30ff\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf900-\\ufaff\\uff00-\\uffef]';
+    const CJK_GAP = new RegExp(`(${CJK})[ \\t]+(?=${CJK})`, 'g');
+
+    function tidyOcrText(text) {
+      return text.replace(CJK_GAP, '$1').trim();
+    }
+
+    function toMarkdown(title, pages) {
+      const out = [`# ${title}`, ''];
+      pages.forEach((page, i) => {
+        out.push(`## ${i + 1}. ${page.name}`, '');
+        if (!page.paragraphs.length) out.push('（文字は検出されませんでした）', '');
+        for (const lines of page.paragraphs) out.push(lines.map(line => line.text).join('\n'), '');
+      });
+      return out.join('\n');
     }
 
     // ── 最小構成のPDFライター ─────────────────────────────────
     // 部品（文字列 / Uint8Array / Blob）を順に積み、各オブジェクトの
     // バイト位置を記録して最後に xref 表を書く。結果は Blob で返す。
-    const MAX_PAGE_PT = 14400;  // Acrobat等のページ寸法上限（200インチ）
-
     class PdfWriter {
-      constructor() {
+      // textFont: 透明テキスト層を書くときだけ渡す（glyphlessFont() の結果）
+      constructor(textFont = null) {
         this.enc = new TextEncoder();
         this.parts = [];
         this.offset = 0;
         this.xref = [];        // xref[オブジェクト番号] = バイト位置
         this.nextId = 3;       // 1: Catalog, 2: Pages（最後に書く）
         this.pageIds = [];
+        this.textFont = textFont;
+        this.textFontId = 0;   // フォントは最初に使うページで1度だけ書く
         // "%PDF-1.4" + バイナリを含むことを示すコメント行
         this.push('%PDF-1.4\n');
         this.push(new Uint8Array([0x25, 0xE2, 0xE3, 0xCF, 0xD3, 0x0A]));
@@ -581,6 +668,7 @@
       }
 
       streamObj(id, dict, data) {
+        if (typeof data === 'string') data = this.enc.encode(data);
         const len = data instanceof Blob ? data.size : data.byteLength;
         this.xref[id] = this.offset;
         this.push(`${id} 0 obj\n<< ${dict} /Length ${len} >>\nstream\n`);
@@ -588,7 +676,8 @@
         this.push('\nendstream\nendobj\n');
       }
 
-      addImagePage(img) {
+      // img: prepareImage() の結果。ocr: OCR の結果（無ければ画像だけのページ）
+      addImagePage(img, ocr = null) {
         const imgId = this.nextId++;
         let smask = '';
         if (img.alpha) {
@@ -598,16 +687,34 @@
         }
         this.streamObj(imgId, `/Type /XObject /Subtype /Image /Width ${img.width} /Height ${img.height} /ColorSpace ${img.colorSpace} /BitsPerComponent 8 /Filter ${img.filter}${img.decode || ''}${smask}`, img.data);
 
-        // ページは画像の縦横比そのまま（余白なし）。96dpi換算、上限を超える場合だけ縮める
-        let pw = img.width * PX_TO_PT, ph = img.height * PX_TO_PT;
-        const scale = Math.min(1, MAX_PAGE_PT / Math.max(pw, ph));
-        pw = num(pw * scale); ph = num(ph * scale);
+        const { pw, ph } = pageSize(img.width, img.height);
+        let content = `q ${num(pw)} 0 0 ${num(ph)} 0 0 cm /Im0 Do Q`;
+        let fontRes = '';
+        const lines = ocr ? ocr.paragraphs.flat() : [];
+        if (lines.length && this.textFont) {
+          content += '\n' + textLayer(lines, pw / ocr.width, ph / ocr.height, ph);
+          fontRes = ` /Font << /F1 ${this.textFontRef()} 0 R >>`;
+        }
 
         const contentId = this.nextId++;
-        this.streamObj(contentId, '', this.enc.encode(`q ${pw} 0 0 ${ph} 0 0 cm /Im0 Do Q`));
+        this.streamObj(contentId, '', content);
         const pageId = this.nextId++;
-        this.dictObj(pageId, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pw} ${ph}] /Resources << /XObject << /Im0 ${imgId} 0 R >> >> /Contents ${contentId} 0 R >>`);
+        this.dictObj(pageId, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${num(pw)} ${num(ph)}] /Resources << /XObject << /Im0 ${imgId} 0 R >>${fontRes} >> /Contents ${contentId} 0 R >>`);
         this.pageIds.push(pageId);
+      }
+
+      // 透明テキスト層用の字形なしフォント（Type0 / Identity-H）。文字コードは UTF-16 をそのまま使う
+      textFontRef() {
+        if (this.textFontId) return this.textFontId;
+        const [fontId, cidId, descId, fileId, mapId, cmapId] = Array.from({ length: 6 }, () => this.nextId++);
+        const { ttf, cidToGidMap } = this.textFont;
+        this.dictObj(fontId, `<< /Type /Font /Subtype /Type0 /BaseFont /GlyphLessFont /Encoding /Identity-H /DescendantFonts [${cidId} 0 R] /ToUnicode ${cmapId} 0 R >>`);
+        this.dictObj(cidId, `<< /Type /Font /Subtype /CIDFontType2 /BaseFont /GlyphLessFont /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor ${descId} 0 R /DW ${GLYPH_ADVANCE} /CIDToGIDMap ${mapId} 0 R >>`);
+        this.dictObj(descId, `<< /Type /FontDescriptor /FontName /GlyphLessFont /Flags 5 /FontBBox [0 0 ${GLYPH_ADVANCE} 1000] /ItalicAngle 0 /Ascent 1000 /Descent 0 /CapHeight 1000 /StemV 80 /FontFile2 ${fileId} 0 R >>`);
+        this.streamObj(fileId, `/Length1 ${ttf.byteLength}`, ttf);
+        this.streamObj(mapId, '/Filter /FlateDecode', cidToGidMap);
+        this.streamObj(cmapId, '', IDENTITY_TO_UNICODE);
+        return (this.textFontId = fontId);
       }
 
       finish() {
@@ -624,8 +731,130 @@
       }
     }
 
+    // ページは画像の縦横比そのまま（余白なし）。96dpi換算、上限を超える場合だけ縮める
+    function pageSize(width, height) {
+      const pw = width * PX_TO_PT, ph = height * PX_TO_PT;
+      const scale = Math.min(1, MAX_PAGE_PT / Math.max(pw, ph));
+      return { pw: pw * scale, ph: ph * scale };
+    }
+
     function num(v) {
       return String(Math.round(v * 1000) / 1000);
+    }
+
+    // ── 透明テキスト層 ─────────────────────────────────────────
+    // 認識した各行を、画像の同じ位置に描画モード3（塗りも線も無し＝見えない）の文字で重ねる。
+    // 字形なしフォントは全文字が同じ幅なので、Tz（水平倍率）で行の幅にぴったり合わせる。
+    // sx, sy: 認識に使った画像のピクセル → ページのポイント
+    const GLYPH_ADVANCE = 500;   // 1000分率。全グリフ共通の送り幅
+
+    function textLayer(lines, sx, sy, pageHeight) {
+      const ops = ['BT', '3 Tr'];
+      for (const { text, bbox } of lines) {
+        const width = (bbox.x1 - bbox.x0) * sx;
+        const size = (bbox.y1 - bbox.y0) * sy;
+        if (width <= 0 || size <= 0) continue;
+        const hScale = (100 * width) / (text.length * size * GLYPH_ADVANCE / 1000);
+        ops.push(`/F1 ${num(size)} Tf ${num(hScale)} Tz 1 0 0 1 ${num(bbox.x0 * sx)} ${num(pageHeight - bbox.y1 * sy)} Tm <${utf16Hex(text)}> Tj`);
+      }
+      ops.push('ET');
+      return ops.join('\n');
+    }
+
+    // Identity-H では2バイトの文字コードを使う。ここでは UTF-16 のコード単位をそのまま文字コードにする
+    function utf16Hex(text) {
+      let hex = '';
+      for (let i = 0; i < text.length; i++) hex += text.charCodeAt(i).toString(16).padStart(4, '0');
+      return hex;
+    }
+
+    // 文字コード → Unicode の対応（恒等写像）。範囲は上位バイトごとに区切る（PDFの仕様上の制約）
+    const IDENTITY_TO_UNICODE = (() => {
+      const ranges = Array.from({ length: 256 }, (_, hi) => {
+        const h = hi.toString(16).padStart(2, '0');
+        return `<${h}00> <${h}ff> <${h}00>`;
+      });
+      const blocks = [];
+      for (let i = 0; i < ranges.length; i += 100) {   // 1ブロック100件まで
+        const chunk = ranges.slice(i, i + 100);
+        blocks.push(`${chunk.length} beginbfrange\n${chunk.join('\n')}\nendbfrange`);
+      }
+      return [
+        '/CIDInit /ProcSet findresource begin',
+        '12 dict begin',
+        'begincmap',
+        '/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def',
+        '/CMapName /Adobe-Identity-UCS def',
+        '/CMapType 2 def',
+        '1 begincodespacerange',
+        '<0000> <ffff>',
+        'endcodespacerange',
+        ...blocks,
+        'endcmap',
+        'CMapName currentdict /CMap defineresource pop',
+        'end',
+        'end'
+      ].join('\n');
+    })();
+
+    // 字形なしフォント一式。全CIDをグリフ1（空のグリフ）に割り当てる
+    let glyphlessFontLoading = null;
+
+    function glyphlessFont() {
+      glyphlessFontLoading ??= (async () => {
+        const map = new Uint8Array(65536 * 2);
+        for (let i = 1; i < map.length; i += 2) map[i] = 1;   // 全CID → GID 1（2バイト・ビッグエンディアン）
+        return { ttf: buildGlyphlessTtf(), cidToGidMap: await deflate(map) };
+      })();
+      return glyphlessFontLoading;
+    }
+
+    // .notdef と空グリフの2つだけを持つ最小のTrueTypeフォントを組み立てる
+    function buildGlyphlessTtf() {
+      const u16 = v => [(v >> 8) & 0xFF, v & 0xFF];
+      const u32 = v => [(v >>> 24) & 0xFF, (v >>> 16) & 0xFF, (v >>> 8) & 0xFF, v & 0xFF];
+      const zeros = n => new Array(n).fill(0);
+      const EM = 1000, ADV = GLYPH_ADVANCE, GLYPHS = 2;
+      const tables = {
+        glyf: [],   // どちらのグリフも輪郭を持たない
+        head: [...u32(0x00010000), ...u32(0x00010000), ...u32(0), ...u32(0x5F0F3CF5), ...u16(0x000B), ...u16(EM),
+               ...zeros(16),                                       // 作成日時・更新日時
+               ...u16(0), ...u16(0), ...u16(ADV), ...u16(EM),      // xMin yMin xMax yMax
+               ...u16(0), ...u16(3), ...u16(2), ...u16(0), ...u16(0)],
+        hhea: [...u32(0x00010000), ...u16(EM), ...u16(0), ...u16(0), ...u16(ADV), ...u16(0), ...u16(0), ...u16(ADV),
+               ...u16(1), ...u16(0), ...u16(0), ...zeros(8), ...u16(0), ...u16(GLYPHS)],
+        hmtx: [...u16(ADV), ...u16(0), ...u16(ADV), ...u16(0)],
+        loca: zeros((GLYPHS + 1) * 2),   // 短い形式。全グリフの長さ0
+        maxp: [...u32(0x00010000), ...u16(GLYPHS), ...zeros(8), ...u16(2), ...zeros(16)]
+      };
+
+      const checksum = bytes => {
+        let sum = 0;
+        for (let i = 0; i < bytes.length; i += 4) {
+          sum = (sum + (((bytes[i] << 24) | (bytes[i + 1] << 16) | (bytes[i + 2] << 8) | bytes[i + 3]) >>> 0)) >>> 0;
+        }
+        return sum;
+      };
+
+      const tags = Object.keys(tables).sort();
+      const selector = Math.floor(Math.log2(tags.length));
+      const searchRange = 16 * 2 ** selector;
+      const dir = [...u32(0x00010000), ...u16(tags.length), ...u16(searchRange), ...u16(selector), ...u16(tags.length * 16 - searchRange)];
+      const body = [];
+      let offset = 12 + 16 * tags.length;
+      let headOffset = 0;
+      for (const tag of tags) {
+        const data = tables[tag];
+        if (tag === 'head') headOffset = offset;
+        dir.push(...Array.from(tag, c => c.charCodeAt(0)), ...u32(checksum(data)), ...u32(offset), ...u32(data.length));
+        const padded = [...data, ...zeros((4 - data.length % 4) % 4)];
+        body.push(...padded);
+        offset += padded.length;
+      }
+      const font = new Uint8Array([...dir, ...body]);
+      // head.checkSumAdjustment = 0xB1B0AFBA − フォント全体のチェックサム
+      font.set(u32((0xB1B0AFBA - checksum(font)) >>> 0), headOffset + 8);
+      return font;
     }
 
     // ── 画像をPDF用データに変換 ─────────────────────────────────
@@ -694,26 +923,13 @@
 
     // canvas で描画して変換する。asJpeg=true なら高品質JPEG、false なら可逆（Flate）でアルファも保持
     async function rasterize(file, asJpeg) {
-      const bmp = await decodeImage(file);
-      const width = bmp.naturalWidth || bmp.width, height = bmp.naturalHeight || bmp.height;
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext('2d');
+      const canvas = await drawToCanvas(file, asJpeg ? '#fff' : null);
+      const { width, height } = canvas;
       if (asJpeg) {
-        ctx.fillStyle = '#fff';
-        ctx.fillRect(0, 0, width, height);
-      }
-      ctx.drawImage(bmp, 0, 0);
-      bmp.close?.();
-
-      if (asJpeg) {
-        const blob = await new Promise((resolve, reject) =>
-          canvas.toBlob(b => b ? resolve(b) : reject(new Error(`${file.name} のJPEG変換に失敗しました`)), 'image/jpeg', 0.95));
-        return { width, height, colorSpace: '/DeviceRGB', filter: '/DCTDecode', data: blob };
+        return { width, height, colorSpace: '/DeviceRGB', filter: '/DCTDecode', data: await canvasToJpeg(canvas, PDF_JPEG_QUALITY, file.name) };
       }
 
-      const px = ctx.getImageData(0, 0, width, height).data;
+      const px = canvas.getContext('2d').getImageData(0, 0, width, height).data;
       const n = width * height;
       const rgb = new Uint8Array(n * 3);
       const alpha = new Uint8Array(n);
@@ -732,6 +948,27 @@
       };
     }
 
+    // 画像を正立させて canvas に描く。background を指定すると透明部分をその色で塗る
+    async function drawToCanvas(file, background = null) {
+      const bmp = await decodeImage(file);
+      const canvas = document.createElement('canvas');
+      canvas.width = bmp.naturalWidth || bmp.width;
+      canvas.height = bmp.naturalHeight || bmp.height;
+      const ctx = canvas.getContext('2d');
+      if (background) {
+        ctx.fillStyle = background;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
+      ctx.drawImage(bmp, 0, 0);
+      bmp.close?.();
+      return canvas;
+    }
+
+    function canvasToJpeg(canvas, quality, name) {
+      return new Promise((resolve, reject) =>
+        canvas.toBlob(b => b ? resolve(b) : reject(new Error(`${name} のJPEG変換に失敗しました`)), 'image/jpeg', quality));
+    }
+
     // createImageBitmap（EXIFの回転を自動適用）で読み、失敗したら <img> で読む。
     // 一部の壊れ気味なGIFなどは <img> でしか読めない。
     async function decodeImage(file) {
@@ -748,22 +985,19 @@
       }
     }
 
+    function loadImage(src) {
+      return new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = reject;
+        img.src = src;
+      });
+    }
+
     // zlib形式で圧縮（PDFの FlateDecode と同じ形式）
     function deflate(bytes) {
       return new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate'))).blob();
     }
-
-    async function compressJpeg(dataUrl) {
-      const img = await loadImage(dataUrl);
-      const canvas = document.createElement('canvas');
-      canvas.width = img.naturalWidth;
-      canvas.height = img.naturalHeight;
-      canvas.getContext('2d').drawImage(img, 0, 0);
-      return new Promise((resolve, reject) => {
-        canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('JPEG変換に失敗しました')), 'image/jpeg', JPEG_QUALITY);
-      });
-    }
-
-</script>
+  </script>
 </body>
 </html>
