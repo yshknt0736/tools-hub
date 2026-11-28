@@ -118,15 +118,18 @@
       text-align: right;
     }
 
-    .ocr-toggle {
-      display: flex;
-      align-items: flex-start;
-      gap: 0.6rem;
+    .ocr-box {
       background: #fff;
       border: 1px solid #e8eaf0;
       border-radius: 12px;
       padding: 0.9rem 1rem;
       margin-bottom: 1rem;
+    }
+
+    .ocr-toggle {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.6rem;
       cursor: pointer;
       font-size: 0.9rem;
       font-weight: 600;
@@ -150,6 +153,26 @@
       font-weight: 400;
       color: #999;
     }
+
+    .ocr-direction {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      margin: 0.7rem 0 0 1.7rem;
+      font-size: 0.85rem;
+      color: #333;
+    }
+
+    .ocr-direction select {
+      padding: 0.3rem 0.5rem;
+      border: 1px solid #ccd3dd;
+      border-radius: 8px;
+      background: #fff;
+      font-size: 0.85rem;
+      color: #333;
+    }
+
+    .ocr-direction select:disabled { color: #aaa; background: #f5f6f8; }
 
     #progress-wrap {
       display: none;
@@ -240,13 +263,23 @@
       <div id="file-items"></div>
     </div>
     <div class="file-count" id="file-count"></div>
-    <label class="ocr-toggle">
-      <input type="checkbox" id="ocr-checkbox">
-      <span>
-        OCR（文字認識）を有効にする
-        <span class="ocr-toggle-hint">PDFに検索・コピーできる文字を埋め込み、認識結果をMarkdown(.md)でも保存します。日本語のみ。処理は遅く、初回は辞書データ取得のためネット接続が必要です。</span>
-      </span>
-    </label>
+    <div class="ocr-box">
+      <label class="ocr-toggle">
+        <input type="checkbox" id="ocr-checkbox">
+        <span>
+          OCR（文字認識）を有効にする
+          <span class="ocr-toggle-hint">PDFに検索・コピーできる文字を埋め込み、認識結果をMarkdown(.md)でも保存します。日本語の横書き・縦書きに対応。初回は辞書データ取得のためネット接続が必要です。</span>
+        </span>
+      </label>
+      <label class="ocr-direction">
+        文字の向き
+        <select id="ocr-direction" disabled>
+          <option value="auto">自動判定</option>
+          <option value="horizontal">横書き</option>
+          <option value="vertical">縦書き</option>
+        </select>
+      </label>
+    </div>
     <div id="progress-wrap">
       <progress id="progress" value="0" max="100"></progress>
       <div class="progress-label" id="progress-label">処理中...</div>
@@ -266,7 +299,18 @@
     const PDF_JPEG_QUALITY = 0.95;   // 回転情報つきJPEGなどをPDF用に再エンコードするときの品質
     const ZIP_JPEG_QUALITY = 0.88;   // ZIP圧縮でJPEGを再エンコードするときの品質
     const TESSERACT_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
-    const OCR_LANG = 'jpn';
+    // 学習データは tessdata_fast 4.1.0。既定の best_int より速く、日本語の誤りも少なかった（2026-11 実測）
+    const TESSDATA_URL = 'https://cdn.jsdelivr.net/gh/tesseract-ocr/tessdata_fast@4.1.0';
+    const TESSDATA_CACHE = 'tessdata_fast-4.1.0';   // 以前の既定モデルのキャッシュと混ざらないよう分ける
+    // 向きごとの言語データとページ分割モード。縦書きは「縦一段（PSM 5）」でないと列をまたいで読み破綻する
+    const OCR_MODES = {
+      horizontal: { lang: 'jpn', psm: '3', label: '横書き' },
+      vertical: { lang: 'jpn_vert', psm: '5', label: '縦書き' }
+    };
+    const OCR_MAX_WORKERS = 4;         // 並列で動かす認識エンジンの上限（1エンジンで数十〜百MB使う）
+    const OCR_MAX_SIDE = 2500;         // 認識用画像の長辺の上限（px）。これ以上大きくしても精度は上がらず遅くなる
+    const OCR_RETRY_CONFIDENCE = 60;   // 向きを自動判定したとき、確信度がこれ未満なら逆向きでも読んで比べる
+    const SAUVOLA_K = 0.2;             // 局所二値化の感度
 
     // ── 画面要素と状態 ───────────────────────────────────────
     const $ = id => document.getElementById(id);
@@ -278,6 +322,7 @@
     const fileItemsEl = $('file-items');
     const fileCountEl = $('file-count');
     const ocrCheckbox = $('ocr-checkbox');
+    const ocrDirection = $('ocr-direction');
     const progressWrap = $('progress-wrap');
     const progressEl = $('progress');
     const progressLabel = $('progress-label');
@@ -430,7 +475,10 @@
 
     function setBusy(busy) {
       for (const el of [btnGenerate, btnCompress, btnReset, ocrCheckbox]) el.disabled = busy;
+      ocrDirection.disabled = busy || !ocrCheckbox.checked;
     }
+
+    ocrCheckbox.addEventListener('change', () => { ocrDirection.disabled = !ocrCheckbox.checked; });
 
     // done は小数も可（OCRの途中経過）。label を省略すると文言は変えない
     function setProgress(done, total, label) {
@@ -495,22 +543,40 @@
     // 組み立て、JPEGは元のFileをそのまま部品にする（画像データをメモリに展開しない）。
     // OCR ON のときは、同じページに透明な文字を重ね、認識結果をMarkdownでも保存する。
     async function generatePdf() {
-      const ocr = ocrCheckbox.checked ? await startOcr() : null;
+      const ocr = ocrCheckbox.checked ? await startOcr(ocrDirection.value) : null;
       try {
         const writer = new PdfWriter(ocr && await glyphlessFont());
         const pages = [];   // Markdown 用の認識結果
         const total = imageFiles.length;
 
+        // OCR は数ページ先まで並列に走らせ、PDFへの書き込みはページ順に行う
+        const pending = [];
+        let started = 0, recognized = 0;
+        const startOcrUpTo = end => {
+          for (; started < Math.min(total, end); started++) {
+            const file = imageFiles[started];
+            const job = ocr.recognize(file).then(result => {
+              recognized++;
+              setProgress(recognized, total, `OCR処理中 ${recognized} / ${total}：${file.name}（${OCR_MODES[result.direction].label}）`);
+              return result;
+            });
+            job.catch(() => {});   // 失敗は await 側で扱う（未処理エラーの警告を出さない）
+            pending[started] = job;
+          }
+        };
+
         for (let i = 0; i < total; i++) {
           const file = imageFiles[i];
-          setProgress(i, total, `${ocr ? 'OCR処理中' : '処理中'} ${i + 1} / ${total}：${file.name}`);
-          const image = await prepareImage(file);
           let text = null;
           if (ocr) {
-            text = await ocr.recognize(file, p => setProgress(i + p, total));
+            startOcrUpTo(i + ocr.concurrency + 1);
+            text = await pending[i];
+            pending[i] = null;
             pages.push({ name: displayName(file), paragraphs: text.paragraphs });
+          } else {
+            setProgress(i, total, `処理中 ${i + 1} / ${total}：${file.name}`);
           }
-          writer.addImagePage(image, text);
+          writer.addImagePage(await prepareImage(file), text);
         }
 
         setProgress(total, total, 'PDFを書き出し中…');
@@ -582,49 +648,228 @@
       return tesseractLoading;
     }
 
-    async function startOcr() {
+    // 端末の性能に合わせた並列数（コア数−1、メモリが少なければ2まで）
+    function ocrConcurrency() {
+      const cores = navigator.hardwareConcurrency || 2;
+      const memoryGB = navigator.deviceMemory || 4;
+      return Math.max(1, Math.min(OCR_MAX_WORKERS, cores - 1, memoryGB >= 8 ? OCR_MAX_WORKERS : 2));
+    }
+
+    // direction: 'auto' | 'horizontal' | 'vertical'
+    async function startOcr(direction) {
       progressLabel.textContent = 'OCRエンジンを準備中…（初回は辞書データのダウンロードに時間がかかります）';
       const Tesseract = await loadTesseract();
-      let onProgress = null;
-      const worker = await Tesseract.createWorker(OCR_LANG, 1, {
-        logger: m => { if (m.status === 'recognizing text') onProgress?.(m.progress); }
-      });
-      // 和文の文字間に余計な空白が入るのを抑える
-      await worker.setParameters({ preserve_interword_spaces: '1' });
+      const concurrency = ocrConcurrency();
+      const pools = {};   // 向きごとの認識エンジン群。使う向きの分だけ作る
+      const pool = mode => (pools[mode] ??= createOcrPool(Tesseract, mode, concurrency));
+      // 自動判定でなければ、最初の画像を待たずにエンジンの準備を始める
+      if (direction !== 'auto') await pool(direction).ready;
 
       return {
-        // 戻り値：{ width, height, paragraphs: [[{ text, bbox }...]...] }（座標は認識に使った画像のピクセル）
-        async recognize(file, progress) {
-          const canvas = await drawToCanvas(file, '#fff');   // 透明部分は白にして認識させる
-          onProgress = progress;
+        concurrency,
+        // 戻り値：{ width, height, direction, paragraphs: [[{ text, bbox }...]...] }（座標は認識に使った画像のピクセル）
+        async recognize(file) {
+          const canvas = await prepareForOcr(file);
           try {
-            const { data } = await worker.recognize(canvas, {}, { text: true, blocks: true });
-            return { width: canvas.width, height: canvas.height, paragraphs: extractParagraphs(data) };
+            let mode = direction === 'auto' ? detectDirection(canvas) : direction;
+            let data = await pool(mode).recognize(canvas);
+            // 向きを取り違えると全く読めないので、確信度が低ければ逆向きでも読んで良い方を採る
+            if (direction === 'auto' && data.confidence < OCR_RETRY_CONFIDENCE) {
+              const other = mode === 'vertical' ? 'horizontal' : 'vertical';
+              const alt = await pool(other).recognize(canvas);
+              if (alt.confidence > data.confidence) { data = alt; mode = other; }
+            }
+            return {
+              width: canvas.width, height: canvas.height, direction: mode,
+              paragraphs: extractParagraphs(data, canvas.height, mode === 'vertical')
+            };
           } finally {
-            onProgress = null;
             canvas.width = canvas.height = 0;   // 大きな画像のメモリを早めに手放す
           }
         },
-        terminate: () => worker.terminate()
+        terminate: () => Promise.all(Object.values(pools).map(p => p.terminate()))
       };
     }
 
-    // Tesseractの結果を「段落 → 行 { text, bbox }」に整える
-    function extractParagraphs(data) {
-      const paragraphs = data.blocks
-        ? data.blocks.flatMap(block => block.paragraphs.map(p => p.lines))
+    // 同じ向き（言語データ・ページ分割モード）の認識エンジンを concurrency 個まとめて動かす
+    function createOcrPool(Tesseract, mode, concurrency) {
+      const { lang, psm } = OCR_MODES[mode];
+      const scheduler = Tesseract.createScheduler();
+      const addWorker = async () => {
+        const worker = await Tesseract.createWorker(lang, 1, { langPath: TESSDATA_URL, gzip: false, cachePath: TESSDATA_CACHE });
+        // preserve_interword_spaces: 和文の文字間に余計な空白が入るのを抑える
+        await worker.setParameters({ tessedit_pageseg_mode: psm, preserve_interword_spaces: '1' });
+        scheduler.addWorker(worker);
+      };
+      // 1つ目で辞書データをダウンロード＆キャッシュし、残りはキャッシュから並行して起動する
+      const ready = addWorker().then(() => Promise.all(Array.from({ length: concurrency - 1 }, addWorker)));
+      ready.catch(() => {});
+      return {
+        ready,
+        async recognize(canvas) {
+          await ready;
+          return (await scheduler.addJob('recognize', canvas, {}, { text: true, blocks: true })).data;
+        },
+        terminate: () => scheduler.terminate()
+      };
+    }
+
+    // 認識用の画像を作る：正立・白背景 → 大きすぎれば縮小 → 局所二値化。PDFには元画像をそのまま使う
+    async function prepareForOcr(file) {
+      const original = await drawToCanvas(file, '#fff');   // 透明部分は白にして認識させる
+      const scale = Math.min(1, OCR_MAX_SIDE / Math.max(original.width, original.height));
+      const canvas = scale < 1 ? scaleCanvas(original, scale) : original;
+      if (canvas !== original) original.width = original.height = 0;
+      binarize(canvas);
+      return canvas;
+    }
+
+    function scaleCanvas(src, scale) {
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(src.width * scale));
+      canvas.height = Math.max(1, Math.round(src.height * scale));
+      const ctx = canvas.getContext('2d');
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(src, 0, 0, canvas.width, canvas.height);
+      return canvas;
+    }
+
+    // 明るさのムラや紙の黄ばみに強い局所二値化（Sauvola法）。
+    // 積分画像で、各画素のまわりの窓（ページ短辺の約1/40）の平均と標準偏差を求めて閾値にする。
+    // 写真のようなノイズの多い画像は、そのままだとTesseractが極端に遅くなる（数分→数秒）
+    function binarize(canvas) {
+      const { width: w, height: h } = canvas;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      const image = ctx.getImageData(0, 0, w, h), px = image.data;
+      const gray = new Uint8Array(w * h);
+      for (let i = 0, j = 0; i < gray.length; i++, j += 4) gray[i] = (px[j] * 77 + px[j + 1] * 150 + px[j + 2] * 29) >> 8;
+
+      const W = w + 1;
+      const sum = new Uint32Array(W * (h + 1));     // 画素値の和（最大 255×625万 で収まる）
+      const sumSq = new Float64Array(W * (h + 1));  // 二乗和は 32bit を超えるので倍精度
+      for (let y = 1; y <= h; y++) {
+        let rowSum = 0, rowSq = 0;
+        for (let x = 1; x <= w; x++) {
+          const v = gray[(y - 1) * w + x - 1];
+          rowSum += v; rowSq += v * v;
+          sum[y * W + x] = sum[(y - 1) * W + x] + rowSum;
+          sumSq[y * W + x] = sumSq[(y - 1) * W + x] + rowSq;
+        }
+      }
+
+      const half = Math.max(7, Math.round(Math.min(w, h) / 80));
+      for (let y = 0; y < h; y++) {
+        const y0 = Math.max(0, y - half), y1 = Math.min(h, y + half + 1);
+        for (let x = 0; x < w; x++) {
+          const x0 = Math.max(0, x - half), x1 = Math.min(w, x + half + 1);
+          const n = (x1 - x0) * (y1 - y0);
+          const a = y1 * W + x1, b = y0 * W + x1, c = y1 * W + x0, d = y0 * W + x0;
+          const mean = (sum[a] - sum[b] - sum[c] + sum[d]) / n;
+          const sd = Math.sqrt(Math.max(0, (sumSq[a] - sumSq[b] - sumSq[c] + sumSq[d]) / n - mean * mean));
+          const v = gray[y * w + x] > mean * (1 + SAUVOLA_K * (sd / 128 - 1)) ? 255 : 0;
+          const j = (y * w + x) * 4;
+          px[j] = px[j + 1] = px[j + 2] = v;
+          px[j + 3] = 255;
+        }
+      }
+      ctx.putImageData(image, 0, 0);
+    }
+
+    // 縦書きか横書きかを、二値化済み画像の投影（行ごと・列ごとの黒画素数）で見分ける。
+    // 横書きは行と行の間に、縦書きは列と列の間に、黒画素のない帯がはっきり出る
+    function detectDirection(binary) {
+      const small = scaleCanvas(binary, Math.min(1, 600 / Math.max(binary.width, binary.height)));
+      const { width: w, height: h } = small;
+      const px = small.getContext('2d').getImageData(0, 0, w, h).data;
+      const rows = new Uint32Array(h), cols = new Uint32Array(w);
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          if (px[(y * w + x) * 4] < 128) { rows[y]++; cols[x]++; }
+        }
+      }
+      return blankRatio(cols, h) > blankRatio(rows, w) ? 'vertical' : 'horizontal';
+    }
+
+    // 文字のある範囲のうち、黒画素がほぼ無い行（または列）の割合。length は直交方向の画素数
+    function blankRatio(profile, length) {
+      const ink = Math.max(1, Math.round(length * 0.003));   // 二値化で残った細かい点は無視する
+      let first = 0, last = profile.length - 1;
+      while (first <= last && profile[first] < ink) first++;
+      while (last >= first && profile[last] < ink) last--;
+      if (first > last) return 0;
+      let blank = 0;
+      for (let i = first; i <= last; i++) if (profile[i] < ink) blank++;
+      return blank / (last - first + 1);
+    }
+
+    // Tesseractの結果を「段落 → 行 { text, bbox }」に整える。ページ上下の余白にあるノンブル（ページ番号）は除く
+    function extractParagraphs(data, pageHeight, vertical) {
+      const blocks = data.blocks
+        ? data.blocks.map(block => block.paragraphs.flatMap(p => p.lines))
         : [data.lines || []];
-      return paragraphs
-        .map(lines => lines.map(line => ({ text: tidyOcrText(line.text), bbox: line.bbox })).filter(line => line.text))
-        .filter(lines => lines.length);
+      return blocks.flatMap(lines => regroupParagraphs(
+        lines
+          .map(line => ({ text: tidyOcrText(line.text), bbox: line.bbox }))
+          .filter(line => line.text && !isPageNumber(line, pageHeight, vertical)),
+        vertical));
+    }
+
+    // Tesseractの段落判定は縦書きだと列ごとに切れてしまうため、行の位置から段落を組み直す。
+    // 本の組版の決まりどおり「字下げで始まる行」「前の行が途中で終わっている行」で段落を区切る
+    function regroupParagraphs(lines, vertical) {
+      if (lines.length < 3) return lines.length ? [lines] : [];
+      const start = l => vertical ? l.bbox.y0 : l.bbox.x0;
+      const end = l => vertical ? l.bbox.y1 : l.bbox.x1;
+      const thickness = l => vertical ? l.bbox.x1 - l.bbox.x0 : l.bbox.y1 - l.bbox.y0;
+      const median = values => values.sort((a, b) => a - b)[values.length >> 1];
+      const lineStart = median(lines.map(start));      // 行頭の標準位置
+      const lineEnd = median(lines.map(end));          // 行末の標準位置
+      const charSize = median(lines.map(thickness));   // 1文字の大きさの目安
+
+      const paragraphs = [];
+      let current = [];
+      lines.forEach((line, i) => {
+        const indented = start(line) - lineStart > charSize * 0.5;
+        const afterShortLine = i > 0 && end(lines[i - 1]) < lineEnd - charSize * 1.5;
+        if (current.length && (indented || afterShortLine)) {
+          paragraphs.push(current);
+          current = [];
+        }
+        current.push(line);
+      });
+      if (current.length) paragraphs.push(current);
+      return paragraphs;
+    }
+
+    const PAGE_NUMBER = /^[\d０-９\s\-－–—―・.]+$/;
+
+    // ページ上下の余白（各10%）にある数字だけの行。縦書きでは横組みのノンブルが数字として読まれず
+    // 別の文字（「回」など）になるので、下の余白にある3文字以下の行も除く。
+    // （上の余白は除かない：縦書きの段落末の短い列は上端に収まるため、本文を消してしまう）
+    function isPageNumber(line, pageHeight, vertical) {
+      const { y0, y1 } = line.bbox;
+      const inTop = y1 < pageHeight * 0.1, inBottom = y0 > pageHeight * 0.9;
+      return (PAGE_NUMBER.test(line.text) && (inTop || inBottom)) || (vertical && inBottom && line.text.length <= 3);
     }
 
     // 和文の文字と文字の間に入る空白を詰め、前後の空白を落とす
     const CJK = '[\\u3000-\\u30ff\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf900-\\ufaff\\uff00-\\uffef]';
     const CJK_GAP = new RegExp(`(${CJK})[ \\t]+(?=${CJK})`, 'g');
+    const CJK_CHAR = new RegExp(CJK);
 
     function tidyOcrText(text) {
       return text.replace(CJK_GAP, '$1').trim();
+    }
+
+    // 本の行は文の途中で折り返しているので、段落の中の改行を外して1つの文につなぐ。
+    // 和文の境目はそのまま、欧文どうしの境目にだけ空白を入れる
+    function joinLines(lines) {
+      let out = '';
+      for (const { text } of lines) {
+        if (out && !CJK_CHAR.test(out.at(-1)) && !CJK_CHAR.test(text[0])) out += ' ';
+        out += text;
+      }
+      return out;
     }
 
     function toMarkdown(title, pages) {
@@ -632,7 +877,7 @@
       pages.forEach((page, i) => {
         out.push(`## ${i + 1}. ${page.name}`, '');
         if (!page.paragraphs.length) out.push('（文字は検出されませんでした）', '');
-        for (const lines of page.paragraphs) out.push(lines.map(line => line.text).join('\n'), '');
+        for (const lines of page.paragraphs) out.push(joinLines(lines), '');
       });
       return out.join('\n');
     }
@@ -692,7 +937,7 @@
         let fontRes = '';
         const lines = ocr ? ocr.paragraphs.flat() : [];
         if (lines.length && this.textFont) {
-          content += '\n' + textLayer(lines, pw / ocr.width, ph / ocr.height, ph);
+          content += '\n' + textLayer(lines, pw / ocr.width, ph / ocr.height, ph, ocr.direction === 'vertical');
           fontRes = ` /Font << /F1 ${this.textFontRef()} 0 R >>`;
         }
 
@@ -744,18 +989,25 @@
 
     // ── 透明テキスト層 ─────────────────────────────────────────
     // 認識した各行を、画像の同じ位置に描画モード3（塗りも線も無し＝見えない）の文字で重ねる。
-    // 字形なしフォントは全文字が同じ幅なので、Tz（水平倍率）で行の幅にぴったり合わせる。
+    // 字形なしフォントは全文字が同じ幅なので、Tz（水平倍率）で行の長さにぴったり合わせる。
+    // 縦書きの列は文字を時計回りに90°回して上から下へ並べる（選択範囲が列に重なるように）。
     // sx, sy: 認識に使った画像のピクセル → ページのポイント
     const GLYPH_ADVANCE = 500;   // 1000分率。全グリフ共通の送り幅
 
-    function textLayer(lines, sx, sy, pageHeight) {
+    function textLayer(lines, sx, sy, pageHeight, vertical) {
       const ops = ['BT', '3 Tr'];
       for (const { text, bbox } of lines) {
         const width = (bbox.x1 - bbox.x0) * sx;
-        const size = (bbox.y1 - bbox.y0) * sy;
-        if (width <= 0 || size <= 0) continue;
-        const hScale = (100 * width) / (text.length * size * GLYPH_ADVANCE / 1000);
-        ops.push(`/F1 ${num(size)} Tf ${num(hScale)} Tz 1 0 0 1 ${num(bbox.x0 * sx)} ${num(pageHeight - bbox.y1 * sy)} Tm <${utf16Hex(text)}> Tj`);
+        const height = (bbox.y1 - bbox.y0) * sy;
+        if (width <= 0 || height <= 0) continue;
+        // 横書き：文字の大きさ＝行の高さ、並ぶ長さ＝行の幅。縦書き：その逆
+        const [size, length] = vertical ? [width, height] : [height, width];
+        const hScale = (100 * length) / (text.length * size * GLYPH_ADVANCE / 1000);
+        // 文字の原点：横書きは行の左下、縦書きは列の左上（回転後は下向きに進み、右側へ字面が広がる）
+        const matrix = vertical
+          ? `0 -1 1 0 ${num(bbox.x0 * sx)} ${num(pageHeight - bbox.y0 * sy)}`
+          : `1 0 0 1 ${num(bbox.x0 * sx)} ${num(pageHeight - bbox.y1 * sy)}`;
+        ops.push(`/F1 ${num(size)} Tf ${num(hScale)} Tz ${matrix} Tm <${utf16Hex(text)}> Tj`);
       }
       ops.push('ET');
       return ops.join('\n');

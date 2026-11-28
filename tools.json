@@ -26,7 +26,7 @@
   {
     "icon": "🖼️",
     "title": "画像フォルダ → PDF",
-    "desc": "画像を自然順にまとめてPDFに変換。OCRで文字検索できるPDFやJPEG圧縮ZIPも作成でき、データは端末内で処理。",
+    "desc": "画像を自然順にまとめてPDFに変換。OCR（横書き・縦書き対応）で文字検索できるPDFやJPEG圧縮ZIPも作成でき、データは端末内で処理。",
     "tags": ["PDF", "画像", "ブラウザ"],
     "url": "tools/image-to-pdf/",
     "cta": "開く →"
