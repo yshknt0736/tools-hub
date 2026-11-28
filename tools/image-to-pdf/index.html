@@ -4,7 +4,9 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>画像フォルダ → PDF</title>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <!-- APIキーを扱うページなので、外部スクリプトは改ざん検知（SRI）付きで読み込む -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"
+          integrity="sha384-+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG" crossorigin="anonymous"></script>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -154,16 +156,24 @@
       color: #999;
     }
 
-    .ocr-direction {
-      display: flex;
-      align-items: center;
-      gap: 0.5rem;
-      margin: 0.7rem 0 0 1.7rem;
+    .ocr-options {
+      display: grid;
+      gap: 0.6rem;
+      margin: 0.8rem 0 0 1.7rem;
       font-size: 0.85rem;
       color: #333;
     }
 
-    .ocr-direction select {
+    .ocr-row {
+      display: grid;
+      grid-template-columns: 6.5em 1fr;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .ocr-row select,
+    .ocr-row input {
+      min-width: 0;
       padding: 0.3rem 0.5rem;
       border: 1px solid #ccd3dd;
       border-radius: 8px;
@@ -172,7 +182,27 @@
       color: #333;
     }
 
-    .ocr-direction select:disabled { color: #aaa; background: #f5f6f8; }
+    .ocr-row select:disabled,
+    .ocr-row input:disabled { color: #aaa; background: #f5f6f8; }
+
+    .ocr-check {
+      display: flex;
+      align-items: center;
+      gap: 0.4rem;
+      cursor: pointer;
+    }
+
+    .ocr-note {
+      padding: 0.6rem 0.7rem;
+      border-radius: 8px;
+      background: #fff7e6;
+      color: #7a5200;
+      font-size: 0.75rem;
+      line-height: 1.5;
+    }
+
+    #vision-settings { display: grid; gap: 0.6rem; }
+    #vision-settings[hidden] { display: none; }
 
     #progress-wrap {
       display: none;
@@ -246,7 +276,7 @@
 <body class="conversion-tool">
   <a class="hub-nav" href="../../">← ToolsHub</a>
   <h1>画像フォルダ → PDF / 圧縮</h1>
-  <p class="subtitle">画像を自然順にまとめてPDF化。OCRで文字を検索できるPDFや、JPEG圧縮ZIPも作れます（ファイルは端末内で処理）。</p>
+  <p class="subtitle">画像を自然順にまとめてPDF化。OCRで文字を検索できるPDFや、JPEG圧縮ZIPも作れます（Google Cloud Vision を選んだとき以外、ファイルは端末内で処理）。</p>
 
   <div id="drop-zone" role="button" tabindex="0" aria-label="画像フォルダを選択">
     <span class="icon">🗂️</span>
@@ -271,14 +301,34 @@
           <span class="ocr-toggle-hint">PDFに検索・コピーできる文字を埋め込み、認識結果をMarkdown(.md)でも保存します。日本語の横書き・縦書きに対応。初回は辞書データ取得のためネット接続が必要です。</span>
         </span>
       </label>
-      <label class="ocr-direction">
-        文字の向き
-        <select id="ocr-direction" disabled>
-          <option value="auto">自動判定</option>
-          <option value="horizontal">横書き</option>
-          <option value="vertical">縦書き</option>
-        </select>
-      </label>
+      <div class="ocr-options">
+        <label class="ocr-row">
+          OCRエンジン
+          <select id="ocr-engine" disabled>
+            <option value="tesseract">端末内（Tesseract）</option>
+            <option value="vision">Google Cloud Vision</option>
+          </select>
+        </label>
+        <label class="ocr-row">
+          文字の向き
+          <select id="ocr-direction" disabled>
+            <option value="auto">自動判定</option>
+            <option value="horizontal">横書き</option>
+            <option value="vertical">縦書き</option>
+          </select>
+        </label>
+        <div id="vision-settings" hidden>
+          <label class="ocr-row">
+            APIキー
+            <input type="password" id="vision-key" autocomplete="off" spellcheck="false" placeholder="Google Cloud の API キー">
+          </label>
+          <label class="ocr-check">
+            <input type="checkbox" id="vision-remember">
+            このブラウザにキーを保存する
+          </label>
+          <p class="ocr-note">画像が Google に送信されます。料金はあなたの Google Cloud アカウントに請求されます（毎月1,000枚まで無料、以降1,000枚あたり1.50米ドル）。キーには「Cloud Vision API のみ」「このサイトのみ」の制限と、1日の上限回数を設定してください。文字の向きは自動で判定されます。</p>
+        </div>
+      </div>
     </div>
     <div id="progress-wrap">
       <progress id="progress" value="0" max="100"></progress>
@@ -299,6 +349,7 @@
     const PDF_JPEG_QUALITY = 0.95;   // 回転情報つきJPEGなどをPDF用に再エンコードするときの品質
     const ZIP_JPEG_QUALITY = 0.88;   // ZIP圧縮でJPEGを再エンコードするときの品質
     const TESSERACT_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+    const TESSERACT_SRI = 'sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F';
     // 学習データは tessdata_fast 4.1.0。既定の best_int より速く、日本語の誤りも少なかった（2026-11 実測）
     const TESSDATA_URL = 'https://cdn.jsdelivr.net/gh/tesseract-ocr/tessdata_fast@4.1.0';
     const TESSDATA_CACHE = 'tessdata_fast-4.1.0';   // 以前の既定モデルのキャッシュと混ざらないよう分ける
@@ -312,6 +363,15 @@
     const OCR_RETRY_CONFIDENCE = 60;   // 向きを自動判定したとき、確信度がこれ未満なら逆向きでも読んで比べる
     const SAUVOLA_K = 0.2;             // 局所二値化の感度
 
+    // Google Cloud Vision（利用者自身の API キーで、ブラウザから直接呼ぶ）
+    const VISION_URL = 'https://vision.googleapis.com/v1/images:annotate';
+    const VISION_CONCURRENCY = 6;                    // 同時に送る枚数（既定クォータは毎分1,800リクエスト）
+    const VISION_MAX_BYTES = 7 * 1024 * 1024;        // base64 で約37%膨らむので、JSON 上限10MBに収まる大きさ
+    const VISION_MAX_SIDE = 4000;                    // 縮小して送り直すときの長辺（px）
+    const VISION_RETRIES = 2;                        // 混雑・一時的な障害のときの再試行回数
+    const VISION_KEY_STORE = 'image-to-pdf.vision-key';
+    const RUBY_SIZE_RATIO = 0.6;                     // 本文の文字より明らかに小さい短い行はルビとみなして除く
+
     // ── 画面要素と状態 ───────────────────────────────────────
     const $ = id => document.getElementById(id);
     const dropZone = $('drop-zone');
@@ -323,6 +383,10 @@
     const fileCountEl = $('file-count');
     const ocrCheckbox = $('ocr-checkbox');
     const ocrDirection = $('ocr-direction');
+    const ocrEngine = $('ocr-engine');
+    const visionSettings = $('vision-settings');
+    const visionKey = $('vision-key');
+    const visionRemember = $('vision-remember');
     const progressWrap = $('progress-wrap');
     const progressEl = $('progress');
     const progressLabel = $('progress-label');
@@ -475,10 +539,39 @@
 
     function setBusy(busy) {
       for (const el of [btnGenerate, btnCompress, btnReset, ocrCheckbox]) el.disabled = busy;
-      ocrDirection.disabled = busy || !ocrCheckbox.checked;
+      syncOcrControls(busy);
     }
 
-    ocrCheckbox.addEventListener('change', () => { ocrDirection.disabled = !ocrCheckbox.checked; });
+    // OCR の設定欄：OCR が OFF・処理中なら触れない。Vision を選んだときだけキー欄を出す（向きは Vision が自動判定）
+    function syncOcrControls(busy = false) {
+      const usable = ocrCheckbox.checked && !busy;
+      const vision = ocrEngine.value === 'vision';
+      ocrEngine.disabled = !usable;
+      ocrDirection.disabled = !usable || vision;
+      visionKey.disabled = visionRemember.disabled = !usable;
+      visionSettings.hidden = !(ocrCheckbox.checked && vision);
+    }
+
+    ocrCheckbox.addEventListener('change', () => syncOcrControls());
+    ocrEngine.addEventListener('change', () => syncOcrControls());
+
+    // API キーは「保存する」を選んだときだけ、このブラウザの localStorage に置く（どこにも送らない）
+    function loadSavedVisionKey() {
+      try {
+        const saved = localStorage.getItem(VISION_KEY_STORE);
+        if (saved) { visionKey.value = saved; visionRemember.checked = true; }
+      } catch { /* 保存領域が使えない環境では毎回入力 */ }
+    }
+
+    function storeVisionKey() {
+      try {
+        if (visionRemember.checked && visionKey.value.trim()) localStorage.setItem(VISION_KEY_STORE, visionKey.value.trim());
+        else localStorage.removeItem(VISION_KEY_STORE);
+      } catch { /* 保存できなくても処理は続ける */ }
+    }
+
+    visionRemember.addEventListener('change', storeVisionKey);
+    loadSavedVisionKey();
 
     // done は小数も可（OCRの途中経過）。label を省略すると文言は変えない
     function setProgress(done, total, label) {
@@ -497,6 +590,7 @@
         await task();
       } catch (err) {
         errorMsg.textContent = `${errorPrefix}: ${err.message}`;
+        progressLabel.textContent = '中断しました';
         console.error(err);
       } finally {
         setBusy(false);
@@ -543,7 +637,7 @@
     // 組み立て、JPEGは元のFileをそのまま部品にする（画像データをメモリに展開しない）。
     // OCR ON のときは、同じページに透明な文字を重ね、認識結果をMarkdownでも保存する。
     async function generatePdf() {
-      const ocr = ocrCheckbox.checked ? await startOcr(ocrDirection.value) : null;
+      const ocr = ocrCheckbox.checked ? await startOcrEngine() : null;
       try {
         const writer = new PdfWriter(ocr && await glyphlessFont());
         const pages = [];   // Markdown 用の認識結果
@@ -557,7 +651,7 @@
             const file = imageFiles[started];
             const job = ocr.recognize(file).then(result => {
               recognized++;
-              setProgress(recognized, total, `OCR処理中 ${recognized} / ${total}：${file.name}（${OCR_MODES[result.direction].label}）`);
+              setProgress(recognized, total, `${ocr.label}で認識中 ${recognized} / ${total}：${file.name}（${OCR_MODES[result.direction].label}）`);
               return result;
             });
             job.catch(() => {});   // 失敗は await 側で扱う（未処理エラーの警告を出さない）
@@ -572,7 +666,7 @@
             startOcrUpTo(i + ocr.concurrency + 1);
             text = await pending[i];
             pending[i] = null;
-            pages.push({ name: displayName(file), paragraphs: text.paragraphs });
+            pages.push({ name: displayName(file), paragraphs: text.paragraphs, note: text.note, direction: text.direction });
           } else {
             setProgress(i, total, `処理中 ${i + 1} / ${total}：${file.name}`);
           }
@@ -584,7 +678,7 @@
         const base = safeBaseName();
         downloadBlob(blob, base + '.pdf');
         if (ocr) downloadBlob(new Blob([toMarkdown(base, pages)], { type: 'text/markdown;charset=utf-8' }), base + '.md');
-        progressLabel.textContent = `完了！ダウンロードを開始します…（PDF ${formatSize(blob.size)}${ocr ? '＋認識結果 .md' : ''}）`;
+        progressLabel.textContent = `完了！ダウンロードを開始します…（PDF ${formatSize(blob.size)}${ocr ? '＋認識結果 .md' : ''}）${ocr?.summary?.() || ''}`;
       } finally {
         await ocr?.terminate();
       }
@@ -628,6 +722,269 @@
       return name;
     }
 
+    // ── OCR エンジンの選択 ─────────────────────────────────────
+    // どちらのエンジンも recognize(file) → { width, height, direction, paragraphs, note? } を返す
+    async function startOcrEngine() {
+      if (ocrEngine.value !== 'vision') return startTesseractOcr(ocrDirection.value);
+      const key = visionKey.value.trim();
+      if (!key) throw new Error('Google Cloud Vision の API キーを入力してください。');
+      storeVisionKey();
+      return startVisionOcr(key);
+    }
+
+    // ── OCR（Google Cloud Vision） ───────────────────────────────
+    // 画像を1枚ずつ DOCUMENT_TEXT_DETECTION に送り、返ってきた文字（symbol）の位置と
+    // 改行の種類（detectedBreak）から行・段落を組み立てる。透明テキスト層と Markdown は端末内OCRと共通。
+    // キーの誤りや権限の不足はすぐに止め、混雑・一時的な障害で読めないページだけ端末内OCRで読み直す。
+    function startVisionOcr(apiKey) {
+      let sent = 0, fallbackPages = 0;
+      let unavailable = null;   // 上限到達などで以降の送信をやめた理由
+      let local = null;         // 代わりに使う端末内OCR（必要になったときだけ起動）
+
+      const readLocally = async (file, reason) => {
+        fallbackPages++;
+        local ??= startTesseractOcr('auto');
+        const result = await (await local).recognize(file);
+        return { ...result, note: `Google Cloud Vision で読めなかったため、端末内OCRで読みました（${reason}）` };
+      };
+
+      return {
+        label: 'Google Cloud Vision',
+        concurrency: VISION_CONCURRENCY,
+        async recognize(file) {
+          if (unavailable) return readLocally(file, unavailable);
+          const upload = await visionUploadImage(file);
+          try {
+            const annotation = await callVision(apiKey, upload.base64);
+            sent++;
+            return visionToPage(annotation, upload);
+          } catch (err) {
+            if (!err.transient) throw err;
+            if (err.stopSending) unavailable = err.message;
+            return readLocally(file, err.message);
+          }
+        },
+        summary: () => ` ／ Google Cloud Vision に送信 ${sent} 枚${fallbackPages ? `（端末内OCRで代替 ${fallbackPages} 枚）` : ''}`,
+        terminate: async () => { if (local) await (await local).terminate(); }
+      };
+    }
+
+    // 送る画像：回転情報のない JPEG は元ファイルのまま（大きすぎなければ）。それ以外は正立させて JPEG にする。
+    // PDF に埋め込む画像と同じ向き・同じ座標系にしておかないと、透明テキストの位置がずれる
+    async function visionUploadImage(file) {
+      const jpeg = await readJpegInfo(file);
+      if (jpeg?.ok && file.size <= VISION_MAX_BYTES) {
+        return { base64: await blobToBase64(file), width: jpeg.image.width, height: jpeg.image.height };
+      }
+      const original = await drawToCanvas(file, '#fff');
+      let scale = Math.min(1, VISION_MAX_SIDE / Math.max(original.width, original.height));
+      try {
+        for (;;) {
+          const canvas = scale < 1 ? scaleCanvas(original, scale) : original;
+          const blob = await canvasToJpeg(canvas, 0.92, file.name);
+          if (blob.size <= VISION_MAX_BYTES || scale < 0.2) {
+            return { base64: await blobToBase64(blob), width: canvas.width, height: canvas.height };
+          }
+          scale *= 0.8;
+        }
+      } finally {
+        original.width = original.height = 0;
+      }
+    }
+
+    function blobToBase64(blob) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => { const url = String(reader.result); resolve(url.slice(url.indexOf(',') + 1)); };
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(blob);
+      });
+    }
+
+    const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+    // キーは URL ではなくヘッダーで送る（閲覧履歴やログに残さないため）
+    async function callVision(apiKey, base64) {
+      const body = JSON.stringify({
+        requests: [{
+          image: { content: base64 },
+          features: [{ type: 'DOCUMENT_TEXT_DETECTION' }],
+          imageContext: { languageHints: ['ja'] }
+        }]
+      });
+      for (let attempt = 0; ; attempt++) {
+        let res, data;
+        try {
+          res = await fetch(VISION_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': apiKey },
+            body
+          });
+          data = await res.json().catch(() => ({}));
+        } catch {
+          if (attempt < VISION_RETRIES) { await sleep(1000 * 2 ** attempt); continue; }
+          throw Object.assign(new Error('Google Cloud Vision に接続できません'), { transient: true });
+        }
+        const pageError = data.responses?.[0]?.error;
+        if (res.ok && !pageError) return data.responses?.[0]?.fullTextAnnotation || null;
+        if (res.ok) {
+          // この画像だけの失敗（画像が読めないなど）
+          throw Object.assign(new Error(`この画像を処理できませんでした：${pageError.message}`), { transient: true });
+        }
+        const busy = res.status === 429 || res.status >= 500;
+        // ACCESS_DENIED は請求先の有効化直後など、反映の途中で一部のリクエストにだけ出ることがある（実測）。
+        // 再送しても続くときだけ設定の誤りとして止める
+        const denied = data.error?.details?.some(d => d.reason === 'ACCESS_DENIED');
+        if ((busy || denied) && attempt < VISION_RETRIES) { await sleep(1000 * 2 ** attempt); continue; }
+        throw visionError(res.status, data.error);
+      }
+    }
+
+    // 設定の誤りは止めて利用者に直してもらう。上限到達・障害は残りのページを端末内OCRに切り替える
+    function visionError(status, error) {
+      const reason = error?.details?.find(d => d.reason)?.reason || error?.status || '';
+      const message = {
+        API_KEY_INVALID: 'API キーが正しくありません。',
+        API_KEY_HTTP_REFERRER_BLOCKED: 'このサイトからの利用が API キーの制限で許可されていません（キーの「ウェブサイト」の制限を確認してください）。',
+        API_KEY_SERVICE_BLOCKED: 'この API キーでは Cloud Vision API を使えません（キーの「API の制限」を確認してください）。',
+        SERVICE_DISABLED: 'このプロジェクトで Cloud Vision API が有効になっていません。',
+        BILLING_DISABLED: 'このプロジェクトに請求先アカウントが設定されていません。',
+        ACCESS_DENIED: 'アクセスが拒否されました。キーを作ったプロジェクトで Cloud Vision API が有効か、キーの「API の制限」に Cloud Vision API が入っているか、キーがサービスアカウントに紐付いていないかを確認してください。'
+      }[reason];
+      if (message) return new Error(`Google Cloud Vision：${message}`);
+      const busy = status === 429 || status >= 500;
+      const text = status === 429
+        ? 'Google Cloud Vision の利用上限に達しました'
+        : `Google Cloud Vision のエラー（${status} ${error?.status || ''}）：${error?.message || '詳細不明'}`;
+      return Object.assign(new Error(text), busy ? { transient: true, stopSending: status === 429 } : {});
+    }
+
+    // Vision の結果を端末内OCRと同じ形 { width, height, direction, paragraphs } にする
+    function visionToPage(annotation, upload) {
+      const page = annotation?.pages?.[0];
+      const width = page?.width || upload.width || 1;
+      const height = page?.height || upload.height || 1;
+      if (!page) return { width, height, direction: 'horizontal', paragraphs: [] };
+
+      const blocks = (page.blocks || [])
+        .filter(block => !block.blockType || block.blockType === 'TEXT')
+        .map(block => (block.paragraphs || []).flatMap(visionLines))
+        .filter(lines => lines.length);
+      const charSize = medianOf(blocks.flat().flatMap(line => line.charSizes));
+
+      // Vision は縦書きの本文を列ごとの細かいブロックに分けて返す（実測）。
+      // 同じ向きのブロックが続く間はまとめてから段落を組み直す（ブロックごとだと1段落が列ごとに割れる）
+      const runs = [];
+      let verticalLines = 0, totalLines = 0;
+      for (const lines of blocks) {
+        // ルビ：本文の文字よりはっきり小さい、短い行（Vision ではルビは独立したブロックで返る）
+        const body = lines.filter(line => !(line.text.length <= 8 && medianOf(line.charSizes) < charSize * RUBY_SIZE_RATIO));
+        const vertical = body.filter(line => line.vertical).length * 2 > body.length;
+        const kept = body.filter(line => !isPageNumber(line, height, vertical));
+        if (!kept.length) continue;
+        verticalLines += kept.filter(line => line.vertical).length;
+        totalLines += kept.length;
+        const last = runs.at(-1);
+        if (last && last.vertical === vertical) last.lines.push(...kept);
+        else runs.push({ vertical, lines: kept });
+      }
+      const paragraphs = runs.flatMap(run => regroupParagraphs(stitchLines(run.lines, run.vertical), run.vertical));
+      return { width, height, direction: verticalLines * 2 > totalLines ? 'vertical' : 'horizontal', paragraphs };
+    }
+
+    // Vision は1本の行（縦書きなら列）を途中で切って別の行・ブロックで返すことがある。
+    // 同じ行の上で続いている断片をつなぎ直す（そのままだと後半が「字下げ」と誤判定され段落が割れる）
+    function stitchLines(lines, vertical) {
+      const out = [];
+      for (const line of lines) {
+        const prev = out.at(-1);
+        if (prev && continuesLine(prev, line, vertical)) {
+          out[out.length - 1] = {
+            text: joinLines([prev, line]),
+            vertical: prev.vertical || line.vertical,
+            bbox: {
+              x0: Math.min(prev.bbox.x0, line.bbox.x0), y0: Math.min(prev.bbox.y0, line.bbox.y0),
+              x1: Math.max(prev.bbox.x1, line.bbox.x1), y1: Math.max(prev.bbox.y1, line.bbox.y1)
+            },
+            charSizes: [...prev.charSizes, ...line.charSizes]
+          };
+        } else {
+          out.push(line);
+        }
+      }
+      return out;
+    }
+
+    // b が a と同じ行の続きか：行の幅方向で半分以上重なり、進む方向の後ろから始まっている。
+    // 縦書きは1本の列に1行しかないので、読み落としで数字分空いていてもつなぐ（6字分まで）。
+    // 横書きは二段組の左右を取り違えないよう、すぐ後ろ（2字分まで）に限る
+    function continuesLine(a, b, vertical) {
+      const [a0, a1, b0, b1] = vertical
+        ? [a.bbox.x0, a.bbox.x1, b.bbox.x0, b.bbox.x1]
+        : [a.bbox.y0, a.bbox.y1, b.bbox.y0, b.bbox.y1];
+      const thickness = Math.min(a1 - a0, b1 - b0);
+      const overlap = Math.min(a1, b1) - Math.max(a0, b0);
+      const gap = vertical ? b.bbox.y0 - a.bbox.y1 : b.bbox.x0 - a.bbox.x1;
+      return thickness > 0 && overlap > thickness * 0.5 && gap > -thickness && gap < thickness * (vertical ? 6 : 2);
+    }
+
+    // 段落の文字（symbol）を、改行の種類で行に分ける。
+    // EOL_SURE_SPACE＝折り返しの改行、LINE_BREAK＝段落の終わり、HYPHEN＝行末のハイフン
+    function visionLines(paragraph) {
+      const lines = [];
+      let symbols = [], text = '';
+      const flush = () => {
+        if (symbols.length) lines.push(visionLine(symbols, text));
+        symbols = [];
+        text = '';
+      };
+      for (const word of paragraph.words || []) {
+        for (const symbol of word.symbols || []) {
+          const brk = symbol.property?.detectedBreak;
+          const isSpace = brk && (brk.type === 'SPACE' || brk.type === 'SURE_SPACE');
+          if (isSpace && brk.isPrefix && text) text += ' ';
+          symbols.push(symbol);
+          text += symbol.text || '';
+          if (!brk || brk.isPrefix) continue;
+          if (isSpace) text += ' ';
+          if (brk.type === 'EOL_SURE_SPACE' || brk.type === 'LINE_BREAK' || brk.type === 'HYPHEN') flush();
+        }
+      }
+      flush();
+      return lines.filter(line => line.text);
+    }
+
+    function visionLine(symbols, rawText) {
+      const boxes = symbols.map(symbol => vertexBox(symbol.boundingBox));
+      const bbox = {
+        x0: Math.min(...boxes.map(b => b.x0)), y0: Math.min(...boxes.map(b => b.y0)),
+        x1: Math.max(...boxes.map(b => b.x1)), y1: Math.max(...boxes.map(b => b.y1))
+      };
+      // 先頭と末尾の文字の中心が縦に離れていれば縦書きの行
+      const first = boxes[0], last = boxes[boxes.length - 1];
+      const dx = Math.abs((last.x0 + last.x1) - (first.x0 + first.x1));
+      const dy = Math.abs((last.y0 + last.y1) - (first.y0 + first.y1));
+      return {
+        text: tidyOcrText(rawText),
+        bbox,
+        vertical: boxes.length > 1 && dy > dx,
+        charSizes: boxes.map(b => Math.max(b.x1 - b.x0, b.y1 - b.y0))
+      };
+    }
+
+    // 4頂点を外接矩形にする。値が0の座標は JSON で省略されて返る
+    function vertexBox(poly) {
+      const vertices = poly?.vertices || [];
+      if (!vertices.length) return { x0: 0, y0: 0, x1: 0, y1: 0 };
+      const xs = vertices.map(v => v.x || 0), ys = vertices.map(v => v.y || 0);
+      return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
+    }
+
+    function medianOf(values) {
+      const sorted = [...values].sort((a, b) => a - b);
+      return sorted.length ? sorted[sorted.length >> 1] : 0;
+    }
+
     // ── OCR（Tesseract.js・日本語） ─────────────────────────────
     // 文字の認識だけをTesseractに任せ、透明テキスト層は PdfWriter が書く。
     // ライブラリと辞書データはOCR ON時にだけ読み込む（認識自体は端末内で実行）。
@@ -637,6 +994,8 @@
       tesseractLoading ??= new Promise((resolve, reject) => {
         const script = document.createElement('script');
         script.src = TESSERACT_URL;
+        script.integrity = TESSERACT_SRI;
+        script.crossOrigin = 'anonymous';
         script.onload = () => resolve(window.Tesseract);
         script.onerror = () => {
           tesseractLoading = null;   // 次回のクリックで再試行できるようにする
@@ -656,7 +1015,7 @@
     }
 
     // direction: 'auto' | 'horizontal' | 'vertical'
-    async function startOcr(direction) {
+    async function startTesseractOcr(direction) {
       progressLabel.textContent = 'OCRエンジンを準備中…（初回は辞書データのダウンロードに時間がかかります）';
       const Tesseract = await loadTesseract();
       const concurrency = ocrConcurrency();
@@ -666,6 +1025,7 @@
       if (direction !== 'auto') await pool(direction).ready;
 
       return {
+        label: '端末内OCR',
         concurrency,
         // 戻り値：{ width, height, direction, paragraphs: [[{ text, bbox }...]...] }（座標は認識に使った画像のピクセル）
         async recognize(file) {
@@ -814,6 +1174,8 @@
         vertical));
     }
 
+    const SENTENCE_END = /[。．.!！?？」』）)]$/;
+
     // Tesseractの段落判定は縦書きだと列ごとに切れてしまうため、行の位置から段落を組み直す。
     // 本の組版の決まりどおり「字下げで始まる行」「前の行が途中で終わっている行」で段落を区切る
     function regroupParagraphs(lines, vertical) {
@@ -826,12 +1188,21 @@
       const lineEnd = median(lines.map(end));          // 行末の標準位置
       const charSize = median(lines.map(thickness));   // 1文字の大きさの目安
 
+      const fullLength = lineEnd - lineStart;
+
+      // OCR が行頭の1字や行末の数字を読み落とすと、字下げや短い行に見えてしまう。
+      // そのため「直前の行が文末（。」！？など）で終わっている」ことを合わせて見る。
+      // 見出しのように極端に短い行（標準の6割未満）のあとは、文末記号がなくても区切る
       const paragraphs = [];
       let current = [];
       lines.forEach((line, i) => {
+        const prev = lines[i - 1];
+        const prevEndsSentence = Boolean(prev) && SENTENCE_END.test(prev.text);
+        const prevShort = Boolean(prev) && end(prev) < lineEnd - charSize * 1.5;
+        const prevVeryShort = Boolean(prev) && end(prev) - lineStart < fullLength * 0.6;
         const indented = start(line) - lineStart > charSize * 0.5;
-        const afterShortLine = i > 0 && end(lines[i - 1]) < lineEnd - charSize * 1.5;
-        if (current.length && (indented || afterShortLine)) {
+        const newParagraph = (prevShort && (prevEndsSentence || prevVeryShort)) || (indented && prevEndsSentence);
+        if (current.length && newParagraph) {
           paragraphs.push(current);
           current = [];
         }
@@ -872,12 +1243,27 @@
       return out;
     }
 
+    // 目次や箇条書きのように行末がそろっていない段落は、行ごとに改行して残す。
+    // 本文の行は行末までそろう（最後の行を除く）ので、途中で終わる行が半分以上あれば目次などとみなす
+    function formatParagraph(lines, pageVertical) {
+      if (lines.length >= 3) {
+        const vertical = lines.filter(line => line.vertical ?? pageVertical).length * 2 > lines.length;
+        const end = line => vertical ? line.bbox.y1 : line.bbox.x1;
+        const charSize = medianOf(lines.map(line => vertical ? line.bbox.x1 - line.bbox.x0 : line.bbox.y1 - line.bbox.y0));
+        const lineEnd = Math.max(...lines.map(end));
+        const shortLines = lines.slice(0, -1).filter(line => end(line) < lineEnd - charSize * 1.5).length;
+        if (shortLines * 2 >= lines.length - 1) return lines.map(line => line.text).join('\n');
+      }
+      return joinLines(lines);
+    }
+
     function toMarkdown(title, pages) {
       const out = [`# ${title}`, ''];
       pages.forEach((page, i) => {
         out.push(`## ${i + 1}. ${page.name}`, '');
+        if (page.note) out.push(`> ${page.note}`, '');
         if (!page.paragraphs.length) out.push('（文字は検出されませんでした）', '');
-        for (const lines of page.paragraphs) out.push(joinLines(lines), '');
+        for (const lines of page.paragraphs) out.push(formatParagraph(lines, page.direction === 'vertical'), '');
       });
       return out.join('\n');
     }
@@ -994,9 +1380,11 @@
     // sx, sy: 認識に使った画像のピクセル → ページのポイント
     const GLYPH_ADVANCE = 500;   // 1000分率。全グリフ共通の送り幅
 
-    function textLayer(lines, sx, sy, pageHeight, vertical) {
+    // vertical: ページ全体の向き。行に vertical があれば（Google Cloud Vision）行ごとの向きを優先する
+    function textLayer(lines, sx, sy, pageHeight, pageVertical) {
       const ops = ['BT', '3 Tr'];
-      for (const { text, bbox } of lines) {
+      for (const { text, bbox, vertical: lineVertical } of lines) {
+        const vertical = lineVertical ?? pageVertical;
         const width = (bbox.x1 - bbox.x0) * sx;
         const height = (bbox.y1 - bbox.y0) * sy;
         if (width <= 0 || height <= 0) continue;
