@@ -362,6 +362,7 @@
     const OCR_MAX_SIDE = 2500;         // 認識用画像の長辺の上限（px）。これ以上大きくしても精度は上がらず遅くなる
     const OCR_RETRY_CONFIDENCE = 60;   // 向きを自動判定したとき、確信度がこれ未満なら逆向きでも読んで比べる
     const SAUVOLA_K = 0.2;             // 局所二値化の感度
+    const PHOTO_UNEVENNESS = 20;       // 背景の明るさの場所によるばらつきがこれ以上なら写真のような画像とみなす（0〜255）
 
     // Google Cloud Vision（利用者自身の API キーで、ブラウザから直接呼ぶ）
     const VISION_URL = 'https://vision.googleapis.com/v1/images:annotate';
@@ -1072,22 +1073,26 @@
         concurrency,
         // 戻り値：{ width, height, direction, paragraphs: [[{ text, bbox }...]...] }（座標は認識に使った画像のピクセル）
         async recognize(file) {
-          const canvas = await prepareForOcr(file);
+          const { plain, binary } = await prepareForOcr(file);
+          // きれいなスキャン（背景にムラがない）の縦書きは、二値化しない方が誤りが少ない（実物の本で 3.1%→1.2%）。
+          // 横書きと写真のような画像は、二値化しないと大きく崩れる（行が丸ごと抜ける・ゴミが大量に出る）ので二値化する
+          const clean = backgroundUnevenness(plain) < PHOTO_UNEVENNESS;
+          const inputFor = mode => (mode === 'vertical' && clean) ? plain : binary;
           try {
-            let mode = direction === 'auto' ? detectDirection(canvas) : direction;
-            let data = await pool(mode).recognize(canvas);
+            let mode = direction === 'auto' ? detectDirection(binary) : direction;
+            let data = await pool(mode).recognize(inputFor(mode));
             // 向きを取り違えると全く読めないので、確信度が低ければ逆向きでも読んで良い方を採る
             if (direction === 'auto' && data.confidence < OCR_RETRY_CONFIDENCE) {
               const other = mode === 'vertical' ? 'horizontal' : 'vertical';
-              const alt = await pool(other).recognize(canvas);
+              const alt = await pool(other).recognize(inputFor(other));
               if (alt.confidence > data.confidence) { data = alt; mode = other; }
             }
             return {
-              width: canvas.width, height: canvas.height, direction: mode,
-              paragraphs: extractParagraphs(data, canvas.height, mode === 'vertical')
+              width: plain.width, height: plain.height, direction: mode,
+              paragraphs: extractParagraphs(data, plain.height, mode === 'vertical')
             };
           } finally {
-            canvas.width = canvas.height = 0;   // 大きな画像のメモリを早めに手放す
+            plain.width = plain.height = binary.width = binary.height = 0;   // 大きな画像のメモリを早めに手放す
           }
         },
         terminate: () => Promise.all(Object.values(pools).map(p => p.terminate()))
@@ -1117,14 +1122,41 @@
       };
     }
 
-    // 認識用の画像を作る：正立・白背景 → 大きすぎれば縮小 → 局所二値化。PDFには元画像をそのまま使う
+    // 認識用の画像を作る：正立・白背景 → 大きすぎれば縮小（plain）と、それを局所二値化したもの（binary）。
+    // PDFには元画像をそのまま使う
     async function prepareForOcr(file) {
       const original = await drawToCanvas(file, '#fff');   // 透明部分は白にして認識させる
       const scale = Math.min(1, OCR_MAX_SIDE / Math.max(original.width, original.height));
-      const canvas = scale < 1 ? scaleCanvas(original, scale) : original;
-      if (canvas !== original) original.width = original.height = 0;
-      binarize(canvas);
-      return canvas;
+      const plain = scale < 1 ? scaleCanvas(original, scale) : original;
+      if (plain !== original) original.width = original.height = 0;
+      const binary = scaleCanvas(plain, 1);
+      binarize(binary);
+      return { plain, binary };
+    }
+
+    // 背景の明るさの場所によるばらつき（0〜255）。画像を6×6に区切り、各区画の明るい方から1割の明るさを背景とみなす。
+    // きれいなスキャンや画面の画像はほぼ0、明暗ムラのある写真は大きくなる（実測：スキャン 0、写真風 51〜52）
+    function backgroundUnevenness(canvas) {
+      const small = scaleCanvas(canvas, Math.min(1, 600 / Math.max(canvas.width, canvas.height)));
+      const { width: w, height: h } = small;
+      const px = small.getContext('2d').getImageData(0, 0, w, h).data;
+      small.width = small.height = 0;
+      const tiles = 6, backgrounds = [];
+      for (let ty = 0; ty < tiles; ty++) {
+        for (let tx = 0; tx < tiles; tx++) {
+          const values = [];
+          for (let y = Math.floor(ty * h / tiles); y < Math.floor((ty + 1) * h / tiles); y++) {
+            for (let x = Math.floor(tx * w / tiles); x < Math.floor((tx + 1) * w / tiles); x++) {
+              const i = (y * w + x) * 4;
+              values.push(px[i] * 0.299 + px[i + 1] * 0.587 + px[i + 2] * 0.114);
+            }
+          }
+          if (!values.length) continue;
+          values.sort((a, b) => a - b);
+          backgrounds.push(values[Math.floor(values.length * 0.9)]);
+        }
+      }
+      return backgrounds.length ? Math.max(...backgrounds) - Math.min(...backgrounds) : 0;
     }
 
     function scaleCanvas(src, scale) {
@@ -1212,9 +1244,35 @@
         : [data.lines || []];
       return blocks.flatMap(lines => regroupParagraphs(
         lines
-          .map(line => ({ text: tidyOcrText(line.text), bbox: line.bbox }))
+          .map(line => ({ text: fixTesseractText(tidyOcrText(line.text), vertical), bbox: line.bbox }))
           .filter(line => line.text && !isPageNumber(line, pageHeight, vertical)),
         vertical));
+    }
+
+    // Tesseract に多い決まった読み違いを直す（実物の本で、誤り70字のうち15字がこの2種類だった）
+    // ・縦書きのダッシュ「──」は縦線に見えるので「|」と読まれる
+    // ・漢数字の「〇」が英字の「O」や数字の「0」と読まれる。漢数字の隣、または和文の隣で2文字以上続くものを直す。
+    //   算用数字の隣（「2000年」「10万」など）は本物の数字なので直さない
+    const KANSUJI = '〇一二三四五六七八九十百千万';
+    const JA_CHAR = /[぀-ヿ㐀-鿿豈-﫿]/;
+    const ZERO_LIKE = /[OoＯｏ0０]/;
+    const ARABIC_DIGIT = /[0-9０-９]/;
+
+    function fixTesseractText(text, vertical) {
+      if (vertical) text = text.replace(/[|｜]/g, '─');
+      const chars = [...text];
+      for (let i = 0; i < chars.length;) {
+        if (!ZERO_LIKE.test(chars[i])) { i++; continue; }
+        let end = i;
+        while (end < chars.length && ZERO_LIKE.test(chars[end])) end++;
+        const before = chars[i - 1] || '', after = chars[end] || '';
+        const nearArabic = ARABIC_DIGIT.test(before) || ARABIC_DIGIT.test(after);
+        const nearKansuji = (before && KANSUJI.includes(before)) || (after && KANSUJI.includes(after));
+        const runNearJapanese = end - i >= 2 && (JA_CHAR.test(before) || JA_CHAR.test(after));
+        if (!nearArabic && (nearKansuji || runNearJapanese)) chars.fill('〇', i, end);
+        i = end;
+      }
+      return chars.join('');
     }
 
     const SENTENCE_END = /[。．.!！?？」』）)]$/;
