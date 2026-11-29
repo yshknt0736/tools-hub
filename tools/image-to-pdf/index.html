@@ -872,24 +872,67 @@
         .filter(lines => lines.length);
       const charSize = medianOf(blocks.flat().flatMap(line => line.charSizes));
 
-      // Vision は縦書きの本文を列ごとの細かいブロックに分けて返す（実測）。
-      // 同じ向きのブロックが続く間はまとめてから段落を組み直す（ブロックごとだと1段落が列ごとに割れる）
-      const runs = [];
-      let verticalLines = 0, totalLines = 0;
-      for (const lines of blocks) {
-        // ルビ：本文の文字よりはっきり小さい、短い行（Vision ではルビは独立したブロックで返る）
-        const body = lines.filter(line => !(line.text.length <= 8 && medianOf(line.charSizes) < charSize * RUBY_SIZE_RATIO));
-        const vertical = body.filter(line => line.vertical).length * 2 > body.length;
-        const kept = body.filter(line => !isPageNumber(line, height, vertical));
-        if (!kept.length) continue;
-        verticalLines += kept.filter(line => line.vertical).length;
-        totalLines += kept.length;
-        const last = runs.at(-1);
-        if (last && last.vertical === vertical) last.lines.push(...kept);
-        else runs.push({ vertical, lines: kept });
-      }
-      const paragraphs = runs.flatMap(run => regroupParagraphs(stitchLines(run.lines, run.vertical), run.vertical));
-      return { width, height, direction: verticalLines * 2 > totalLines ? 'vertical' : 'horizontal', paragraphs };
+      // ルビ：本文の文字よりはっきり小さい、短い行（Vision ではルビは独立したブロックで返る）
+      const body = blocks.flat().filter(line => !(line.text.length <= 8 && medianOf(line.charSizes) < charSize * RUBY_SIZE_RATIO));
+      const vertical = body.filter(line => line.vertical).length * 2 > body.length;
+      const kept = body.filter(line => !isPageNumber(line, height, vertical));
+      // Vision が返すブロックの順番は、見開きや見出しのあるページで乱れる（実測：本の見開きで1〜2か所、
+      // 見出しが本文の途中から外れる）。ブロックの順番は使わず、文字の位置から読む順番を組み直す
+      const paragraphs = regroupParagraphs(stitchLines(orderLines(kept, vertical), vertical), vertical);
+      return { width, height, direction: vertical ? 'vertical' : 'horizontal', paragraphs };
+    }
+
+    // 行を位置から読む順番に並べる（XY-cut）。
+    // 1. どの行も横切らない文字1つ分以上の余白で、領域（縦書きは上下の段、横書きは左右の段組）に分け、
+    //    縦書きは上の段から、横書きは左の段から読む
+    // 2. 領域の中では、幅方向に半分以上重なる行を同じ列（行）にまとめ、
+    //    縦書きは右の列から左へ・列の中は上から下へ、横書きは上の行から下へ・行の中は左から右へ並べる。
+    //    縦書きの見開きはページの境目が分からなくても、右の列から読めば右ページ→左ページの順になる
+    function orderLines(lines, vertical) {
+      if (lines.length < 2) return lines;
+      const size = medianOf(lines.map(line => vertical ? line.bbox.x1 - line.bbox.x0 : line.bbox.y1 - line.bbox.y0));
+
+      const regions = (items, lo, hi) => {
+        const sorted = [...items].sort((a, b) => lo(a) - lo(b));
+        const groups = [];
+        let current = [sorted[0]], reach = hi(sorted[0]);
+        for (const item of sorted.slice(1)) {
+          if (lo(item) - reach >= size) { groups.push(current); current = [item]; }
+          else current.push(item);
+          reach = Math.max(reach, hi(item));
+        }
+        groups.push(current);
+        return groups;
+      };
+
+      const bands = (items, lo, hi) => {
+        const sorted = [...items].sort((a, b) => (lo(a) + hi(a)) - (lo(b) + hi(b)));
+        const groups = [];
+        for (const item of sorted) {
+          const group = groups.at(-1);
+          const overlap = group ? Math.min(group.hi, hi(item)) - Math.max(group.lo, lo(item)) : 0;
+          if (group && overlap > Math.min(group.hi - group.lo, hi(item) - lo(item)) * 0.5) {
+            group.items.push(item);
+            group.lo = Math.min(group.lo, lo(item));
+            group.hi = Math.max(group.hi, hi(item));
+          } else {
+            groups.push({ items: [item], lo: lo(item), hi: hi(item) });
+          }
+        }
+        return groups;
+      };
+
+      const x0 = line => line.bbox.x0, x1 = line => line.bbox.x1;
+      const y0 = line => line.bbox.y0, y1 = line => line.bbox.y1;
+      const order = (items, depth) => {
+        if (items.length < 2) return items;
+        const parts = depth < 4 ? (vertical ? regions(items, y0, y1) : regions(items, x0, x1)) : [items];
+        if (parts.length > 1) return parts.flatMap(part => order(part, depth + 1));
+        return vertical
+          ? bands(items, x0, x1).reverse().flatMap(group => group.items.sort((a, b) => y0(a) - y0(b)))
+          : bands(items, y0, y1).flatMap(group => group.items.sort((a, b) => x0(a) - x0(b)));
+      };
+      return order(lines, 0);
     }
 
     // Vision は1本の行（縦書きなら列）を途中で切って別の行・ブロックで返すことがある。
