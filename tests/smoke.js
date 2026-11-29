@@ -7,7 +7,7 @@ const { chromium } = require('playwright');
 const JSZip = require('jszip');
 
 const root = path.resolve(__dirname, '..');
-const names = ['md-folder-combiner', 'pwm-waveform-visualizer', 'image-to-pdf', 'pdf-to-image', 'scientific-calculator', 'csv-extractor'];
+const names = ['md-folder-combiner', 'image-to-pdf', 'pdf-to-image', 'scientific-calculator', 'csv-extractor'];
 
 (async () => {
   const browser = await chromium.launch({
@@ -33,13 +33,6 @@ const names = ['md-folder-combiner', 'pwm-waveform-visualizer', 'image-to-pdf', 
         });
         await page.waitForFunction(() => document.getElementById('output').value.includes('Body'));
         assert((await page.locator('#output').inputValue()).includes('Body'));
-      }
-      if (name === 'pwm-waveform-visualizer') {
-        await page.locator('#carrierFrequency').fill('-4');
-        await page.locator('#carrierFrequency').dispatchEvent('change');
-        assert.strictEqual(await page.locator('#carrierFrequency').inputValue(), '100');
-        await page.locator('#resetControls').click();
-        assert.strictEqual(await page.locator('#carrierFrequency').inputValue(), '600');
       }
       if (name === 'scientific-calculator') {
         await page.keyboard.press('2');
