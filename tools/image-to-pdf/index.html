@@ -204,6 +204,45 @@
     #vision-settings { display: grid; gap: 0.6rem; }
     #vision-settings[hidden] { display: none; }
 
+    .vision-usage {
+      display: grid;
+      gap: 0.3rem;
+      padding: 0.6rem 0.7rem;
+      border: 1px solid #e8eaf0;
+      border-radius: 8px;
+      font-size: 0.8rem;
+    }
+
+    .vision-usage-head {
+      display: flex;
+      justify-content: space-between;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+
+    #vision-usage-count { font-weight: 600; font-variant-numeric: tabular-nums; }
+
+    .vision-usage-bar {
+      height: 6px;
+      border-radius: 999px;
+      background: #e8eaf0;
+      overflow: hidden;
+    }
+
+    #vision-usage-fill {
+      display: block;
+      height: 100%;
+      width: 0;
+      background: #4f6ef7;
+    }
+
+    .vision-usage.over #vision-usage-fill { background: #d98a00; }
+    .vision-usage.over #vision-usage-sub { color: #7a5200; font-weight: 600; }
+
+    .vision-usage-sub,
+    .vision-usage-hint { color: #888; font-size: 0.75rem; line-height: 1.5; }
+    .vision-usage-hint a { color: #294f77; }
+
     #progress-wrap {
       display: none;
       margin-bottom: 1rem;
@@ -326,6 +365,15 @@
             <input type="checkbox" id="vision-remember">
             このブラウザにキーを保存する
           </label>
+          <div class="vision-usage" id="vision-usage">
+            <div class="vision-usage-head">
+              <span>今月の送信枚数</span>
+              <span id="vision-usage-count">0 / 1,000 枚</span>
+            </div>
+            <div class="vision-usage-bar"><span id="vision-usage-fill"></span></div>
+            <div class="vision-usage-sub" id="vision-usage-sub">無料枠の残り 1,000 枚</div>
+            <div class="vision-usage-hint">このブラウザから送った枚数です（月の区切りは Google の請求と同じ米国太平洋時間）。正確な値は <a href="https://console.cloud.google.com/apis/api/vision.googleapis.com/metrics" target="_blank" rel="noopener noreferrer">Google Cloud コンソール</a>で確認できます。</div>
+          </div>
           <p class="ocr-note">画像が Google に送信されます。料金はあなたの Google Cloud アカウントに請求されます（毎月1,000枚まで無料、以降1,000枚あたり1.50米ドル）。キーには「Cloud Vision API のみ」「このサイトのみ」の制限と、1日の上限回数を設定してください。文字の向きは自動で判定されます。</p>
         </div>
       </div>
@@ -371,6 +419,9 @@
     const VISION_MAX_SIDE = 4000;                    // 縮小して送り直すときの長辺（px）
     const VISION_RETRIES = 2;                        // 混雑・一時的な障害のときの再試行回数
     const VISION_KEY_STORE = 'image-to-pdf.vision-key';
+    const VISION_USAGE_STORE = 'image-to-pdf.vision-usage'; // 今月送った枚数 { month: 'YYYY-MM', count }
+    const VISION_FREE_UNITS = 1000;                  // 毎月の無料枠（枚）
+    const VISION_USD_PER_1000 = 1.5;                 // 無料枠を超えた分の料金（1,000枚あたり米ドル）
     const RUBY_SIZE_RATIO = 0.6;                     // 本文の文字より明らかに小さい短い行はルビとみなして除く
 
     // ── 画面要素と状態 ───────────────────────────────────────
@@ -551,6 +602,7 @@
       ocrDirection.disabled = !usable || vision;
       visionKey.disabled = visionRemember.disabled = !usable;
       visionSettings.hidden = !(ocrCheckbox.checked && vision);
+      if (!visionSettings.hidden) renderVisionUsage();   // 開いたまま月をまたいだときのため
     }
 
     ocrCheckbox.addEventListener('change', () => syncOcrControls());
@@ -573,6 +625,45 @@
 
     visionRemember.addEventListener('change', storeVisionKey);
     loadSavedVisionKey();
+
+    // ── Vision の今月の送信枚数 ────────────────────────────────
+    // API キーでは使用量を読めないので、このブラウザで正常に応答が返った枚数（＝課金の単位）を数える。
+    // 再送した分やエラーの分は数えない。月の区切りは Google の請求に合わせて米国太平洋時間にする
+    function visionUsageMonth(date = new Date()) {
+      const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit' }).formatToParts(date);
+      const part = type => parts.find(p => p.type === type).value;
+      return `${part('year')}-${part('month')}`;
+    }
+
+    function readVisionUsage() {
+      const month = visionUsageMonth();
+      try {
+        const saved = JSON.parse(localStorage.getItem(VISION_USAGE_STORE) || 'null');
+        if (saved?.month === month && Number.isFinite(saved.count)) return { month, count: saved.count };
+      } catch { /* 読めなければ0から */ }
+      return { month, count: 0 };
+    }
+
+    function addVisionUsage(units) {
+      const usage = readVisionUsage();
+      usage.count += units;
+      try { localStorage.setItem(VISION_USAGE_STORE, JSON.stringify(usage)); } catch { /* 保存できなくても処理は続ける */ }
+      renderVisionUsage(usage);
+      return usage.count;
+    }
+
+    function renderVisionUsage(usage = readVisionUsage()) {
+      const n = usage.count;
+      const over = Math.max(0, n - VISION_FREE_UNITS);
+      $('vision-usage-count').textContent = `${n.toLocaleString()} / ${VISION_FREE_UNITS.toLocaleString()} 枚`;
+      $('vision-usage-fill').style.width = `${Math.min(100, n / VISION_FREE_UNITS * 100)}%`;
+      $('vision-usage-sub').textContent = over
+        ? `無料枠を ${over.toLocaleString()} 枚超過（料金の目安 約 ${(over * VISION_USD_PER_1000 / 1000).toFixed(2)} 米ドル）`
+        : `無料枠の残り ${(VISION_FREE_UNITS - n).toLocaleString()} 枚`;
+      $('vision-usage').classList.toggle('over', over > 0);
+    }
+
+    renderVisionUsage();
 
     // done は小数も可（OCRの途中経過）。label を省略すると文言は変えない
     function setProgress(done, total, label) {
@@ -738,7 +829,7 @@
     // 改行の種類（detectedBreak）から行・段落を組み立てる。透明テキスト層と Markdown は端末内OCRと共通。
     // キーの誤りや権限の不足はすぐに止め、混雑・一時的な障害で読めないページだけ端末内OCRで読み直す。
     function startVisionOcr(apiKey) {
-      let sent = 0, fallbackPages = 0;
+      let sent = 0, fallbackPages = 0, monthTotal = 0;
       let unavailable = null;   // 上限到達などで以降の送信をやめた理由
       let local = null;         // 代わりに使う端末内OCR（必要になったときだけ起動）
 
@@ -758,6 +849,7 @@
           try {
             const annotation = await callVision(apiKey, upload.base64);
             sent++;
+            monthTotal = addVisionUsage(1);
             return visionToPage(annotation, upload);
           } catch (err) {
             if (!err.transient) throw err;
@@ -765,7 +857,7 @@
             return readLocally(file, err.message);
           }
         },
-        summary: () => ` ／ Google Cloud Vision に送信 ${sent} 枚${fallbackPages ? `（端末内OCRで代替 ${fallbackPages} 枚）` : ''}`,
+        summary: () => ` ／ Google Cloud Vision に送信 ${sent} 枚${sent ? `（今月 ${monthTotal.toLocaleString()} 枚）` : ''}${fallbackPages ? `（端末内OCRで代替 ${fallbackPages} 枚）` : ''}`,
         terminate: async () => { if (local) await (await local).terminate(); }
       };
     }
