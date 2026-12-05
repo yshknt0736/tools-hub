@@ -5,92 +5,454 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
-<title>ポートフォリオ（動作確認）</title>
+<meta name="robots" content="noindex">
+<title>ポートフォリオ</title>
 <style>
-  :root { color-scheme: light dark; --bg: #f6f7f9; --card: #fff; --text: #191919; --sub: #666; --line: #dfe3ea; --accent: #2370cd; }
+  :root {
+    color-scheme: light dark;
+    --bg: #f5f5f3; --card: #ffffff; --text: #191919; --sub: #5f5f5f; --line: #e2e2de; --track: #efefec;
+    --ink: #191919; --on-ink: #ffffff;
+    --up: #ec4647; --down: #257de0; --up-text: #b92b2c; --down-text: #1b64be;
+    --share: #6a4ce2; --dividend: #00b894; --benefit: #f2a600; --quiet: #c4c4be;
+    --ok: #006c10; --warn: #a14a00;
+  }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #111; --card: #191919; --text: #efefef; --sub: #9c9c9c; --line: #383838; --accent: #1b64be; }
+    :root {
+      --bg: #101010; --card: #191919; --text: #efefef; --sub: #a3a3a3; --line: #333333; --track: #262626;
+      --ink: #efefef; --on-ink: #191919;
+      --up: #eb6263; --down: #338ced; --up-text: #f58a8a; --down-text: #84b9f3;
+      --share: #9887ef; --dividend: #00a888; --benefit: #d28e05; --quiet: #555555;
+      --ok: #4fc963; --warn: #f0a35e;
+    }
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
-  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 -apple-system, "Segoe UI", "Hiragino Sans", "Yu Gothic UI", Meiryo, sans-serif; }
-  main { max-width: 560px; margin: 0 auto; padding: 20px 16px 48px; }
-  h1 { font-size: 1.2rem; margin: 0 0 12px; }
-  h2 { font-size: 1rem; margin: 0 0 8px; }
-  section { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
-  .count { font-size: 2.6rem; font-weight: 700; line-height: 1.2; margin: 0; }
-  .sub { color: var(--sub); margin: 4px 0 0; overflow-wrap: anywhere; }
-  .actions { display: grid; gap: 10px; margin-bottom: 16px; }
-  .btn { display: flex; align-items: center; justify-content: center; min-height: 48px; padding: 8px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--text); font: inherit; cursor: pointer; }
-  .btn.main { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
-  .btn:focus-visible, .btn:focus-within { outline: 3px solid var(--accent); outline-offset: 2px; }
-  .file { position: absolute; width: 1px; height: 1px; opacity: 0; }
-  dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; margin: 0; }
-  dt { color: var(--sub); }
-  dd { margin: 0; text-align: right; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.55 -apple-system, "Segoe UI", "Hiragino Sans", "Yu Gothic UI", Meiryo, sans-serif; font-variant-numeric: tabular-nums; -webkit-text-size-adjust: 100%; }
+  main { max-width: 1240px; margin: 0 auto; padding: 16px max(16px, env(safe-area-inset-right)) 48px max(16px, env(safe-area-inset-left)); }
+  h1 { font-size: 1.15rem; margin: 0; }
+  h2 { font-size: 1rem; margin: 0; }
+  p { margin: 0; }
+  button, input, select { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  a { color: var(--down-text); }
+  :focus-visible { outline: 3px solid var(--share); outline-offset: 2px; }
+  .sub { color: var(--sub); font-size: .87rem; }
+  .up { color: var(--up-text); } .down { color: var(--down-text); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; min-width: 0; }
+
+  .btn { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 6px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
+  .btn.main { background: var(--ink); color: var(--on-ink); border-color: var(--ink); }
+  label.btn { position: relative; cursor: pointer; }
+  label.btn:focus-within { outline: 3px solid var(--share); outline-offset: 2px; }
+  label.btn input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+
+  header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-bottom: 12px; }
+  .status { flex: 1 1 260px; }
+  .status p { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; }
+  .buttons { display: flex; gap: 8px; margin-left: auto; }
+  .pill { display: inline-flex; align-items: center; min-height: 28px; font-weight: 600; text-decoration: none; }
+  .ok { color: var(--ok); } .warn { color: var(--warn); }
+  #message { border-left: 4px solid var(--up); background: var(--card); padding: 8px 12px; margin-bottom: 12px; }
   #message:empty { display: none; }
-  #message { border-left: 4px solid #dc3c3d; padding: 4px 12px; margin: 0 0 16px; }
+  #empty { text-align: center; padding: 48px 16px; }
+  #empty h2 { margin-bottom: 8px; }
+  body.drop main { outline: 3px solid var(--share); outline-offset: -6px; }
+
+  .kpis { display: grid; grid-template-columns: repeat(6, 1fr); gap: 12px; margin-bottom: 12px; }
+  .kpi.hero { grid-column: span 2; }
+  .kpi .value { font-size: 1.45rem; font-weight: 650; line-height: 1.3; white-space: nowrap; }
+  .kpi.hero .value { font-size: 2.1rem; }
+  .kpi .delta { font-weight: 600; }
+
+  .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+  .chip { min-height: 44px; padding: 4px 14px; border: 1px solid var(--line); border-radius: 22px; background: var(--card); white-space: nowrap; }
+  .chip[aria-pressed="true"] { background: var(--ink); color: var(--on-ink); border-color: var(--ink); }
+  .filters input { flex: 1 1 180px; min-width: 0; max-width: 320px; min-height: 44px; padding: 4px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); font-size: 16px; }
+  .gap { width: 8px; }
+
+  .charts { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; margin-bottom: 12px; }
+  .head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 12px; min-height: 44px; margin-bottom: 8px; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .seg button { border: 0; background: none; min-height: 44px; padding: 4px 14px; }
+  .seg button[aria-pressed="true"] { background: var(--ink); color: var(--on-ink); }
+  .legend { display: flex; gap: 14px; font-size: .87rem; color: var(--sub); }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
+
+  .bar { display: grid; grid-template-columns: minmax(0, 11em) minmax(0, 1fr) 6.4em; gap: 10px; align-items: center; width: 100%; min-height: 30px; padding: 0 4px; border: 0; border-radius: 6px; background: none; text-align: left; }
+  .bar:hover, .row:hover, tbody tr.pick:hover { background: var(--track); }
+  .bar .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bar.two { grid-template-columns: minmax(0, 11em) minmax(0, 1fr) 12.4em; } /* 数字の幅を固定し、棒の基準を全行でそろえる */
+  .bar .num { text-align: right; white-space: nowrap; }
+  .bar .num small { color: var(--sub); font-size: .82rem; margin-left: 6px; display: inline-block; width: 6.2em; }
+  .plot { position: relative; height: 14px; display: flex; gap: 2px; }
+  .plot i { display: block; height: 100%; min-width: 1px; }
+  .plot i:last-child { border-radius: 0 4px 4px 0; }
+  .plot.signed i { position: absolute; top: 0; }
+  .plot.signed i.neg { border-radius: 4px 0 0 4px; }
+  .plot.signed::after { content: ""; position: absolute; left: var(--zero); top: -8px; bottom: -8px; width: 1px; background: var(--quiet); }
+  .rule { border: 0; border-top: 1px solid var(--line); margin: 6px 0; }
+
+  .months { display: grid; grid-template-columns: repeat(12, 1fr); gap: 2px; }
+  .months button { display: grid; grid-template-rows: 120px auto; border: 1px solid transparent; border-radius: 8px; background: none; padding: 4px 0; min-width: 0; }
+  .months button:hover { background: var(--track); }
+  .months button[aria-pressed="true"] { border-color: var(--ink); background: var(--track); }
+  .months .col { display: flex; flex-direction: column; justify-content: flex-end; align-items: center; font-size: .87rem; }
+  .months .col i { width: min(24px, 70%); background: var(--quiet); border-radius: 4px 4px 0 0; }
+  .months .near i { background: var(--share); }
+  .months .lab { font-size: .8rem; color: var(--sub); border-top: 1px solid var(--line); padding-top: 4px; }
+  .months .near .lab { color: var(--text); font-weight: 600; }
+  .soon { margin-top: 10px; display: grid; gap: 4px; }
+
+  .sorts { display: none; gap: 8px; }
+  .sorts select { flex: 1; min-width: 0; min-height: 44px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); padding: 4px 10px; font-size: 16px; }
+  .scroll { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { padding: 8px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+  th { color: var(--sub); font-weight: 600; font-size: .87rem; }
+  th.l, td.l { text-align: left; }
+  td.wrap { white-space: normal; }
+  #table th { padding: 0; }
+  #table th button { width: 100%; min-height: 40px; padding: 4px 8px; border: 0; background: none; font-weight: 600; text-align: inherit; white-space: nowrap; }
+  #table th[aria-sort] { color: var(--text); }
+  tbody tr.pick { cursor: pointer; }
+  .link { border: 0; background: none; padding: 0; text-align: left; }
+  #rows { display: none; }
+  .row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; width: 100%; min-height: 60px; padding: 8px 0; border: 0; border-bottom: 1px solid var(--line); background: none; text-align: left; align-content: center; }
+  .row .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .right { text-align: right; }
+  .none { padding: 24px 0; text-align: center; color: var(--sub); }
+
+  .more { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 12px; }
+  .checks { list-style: none; margin: 0; padding: 0; }
+  .checks > li { display: grid; grid-template-columns: 5.5em minmax(0, 1fr); gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .checks > li:last-child { border: 0; }
+  .checks ul { margin: 4px 0 0; padding-left: 1.2em; }
+  footer { margin-top: 16px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
+
+  dialog { width: min(560px, calc(100vw - 24px)); max-height: calc(100vh - 48px); max-height: calc(100dvh - 48px); border: 1px solid var(--line); border-radius: 14px; background: var(--card); color: var(--text); padding: 20px; overflow-y: auto; }
+  dialog::backdrop { background: rgb(0 0 0 / .45); }
+  dialog dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 16px; margin: 12px 0 16px; }
+  dialog dt { color: var(--sub); } dialog dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+  dialog dd.text { text-align: left; }
+  dialog .foot { display: flex; justify-content: space-between; gap: 12px; align-items: center; }
+  dialog .foot a { display: inline-flex; min-height: 44px; align-items: center; }
+
+  #tip { position: fixed; z-index: 5; pointer-events: none; background: var(--ink); color: var(--on-ink); border-radius: 8px; padding: 8px 12px; font-size: .87rem; max-width: 320px; white-space: pre-line; }
+
+  @media (pointer: coarse) { .bar, #table th button { min-height: 44px; } }
+  @media (max-width: 1100px) {
+    .kpis { grid-template-columns: repeat(4, 1fr); }
+    .kpi.hero { grid-column: 1 / -1; }
+    #tableBox { display: none; }
+    #rows { display: block; }
+    .sorts { display: flex; }
+  }
+  @media (max-width: 760px) {
+    .charts { grid-template-columns: minmax(0, 1fr); }
+    .kpis { grid-template-columns: 1fr 1fr; gap: 8px; }
+    .kpi .value { font-size: 1.25rem; }
+    .kpi.hero .value { font-size: 2rem; }
+    .card { padding: 14px; }
+    .buttons { width: 100%; }
+    .buttons .btn { flex: 1; }
+    .bar, .bar.two { grid-template-columns: minmax(0, 8em) minmax(0, 1fr) 6.4em; min-height: 44px; gap: 8px; }
+    .bar .num small { display: block; width: auto; margin: 0; line-height: 1.2; }
+    .filters input { max-width: none; flex-basis: 100%; }
+    .gap { display: none; }
+    .stack thead { display: none; }
+    .stack tr { display: grid; grid-template-columns: minmax(0, 1fr); padding: 8px 0; border-bottom: 1px solid var(--line); }
+    .stack td { display: flex; justify-content: space-between; gap: 16px; border: 0; padding: 2px 0; white-space: normal; }
+    .stack td::before { content: attr(data-label); color: var(--sub); flex: none; }
+    .stack td:first-child { font-weight: 600; }
+    .stack td:first-child::before { content: none; }
+  }
 </style>
 </head>
 <body>
 <main>
-  <h1>ポートフォリオ（動作確認）</h1>
-
-  <section>
-    <p class="count" id="count">—</p>
-    <p class="sub" id="detail">まだノートを読んでいません</p>
-    <p class="sub" id="source"></p>
-  </section>
-
+  <header>
+    <h1>ポートフォリオ</h1>
+    <div class="status" id="status" hidden>
+      <p><span id="priceDate"></span><a class="pill" id="checkPill" href="#checks"></a></p>
+      <p class="sub" id="readAt"></p>
+    </div>
+    <div class="buttons">
+      <button class="btn main" id="refresh" type="button" hidden>最新にする</button>
+      <button class="btn" id="pick" type="button" hidden>ノートを開く</button>
+      <label class="btn" id="fileLabel">ノートを開く<input id="file" type="file"></label>
+    </div>
+  </header>
   <p id="message" role="alert"></p>
 
-  <div class="actions">
-    <button class="btn main" id="refresh" type="button" hidden>最新にする</button>
-    <button class="btn" id="pick" type="button" hidden>ノートを開く</button>
-    <label class="btn" id="fileLabel">ノートを開く<input class="file" id="file" type="file"></label>
-    <button class="btn" id="clear" type="button" hidden>保存した内容を消す</button>
-  </div>
-
-  <section>
-    <h2>この端末の対応</h2>
-    <dl>
-      <dt>画面の処理</dt><dd id="envScript">動いていません</dd>
-      <dt>開き方</dt><dd id="envOpen">—</dd>
-      <dt>内容の保存</dt><dd id="envStore">—</dd>
-      <dt>ファイルの場所の記憶</dt><dd id="envHandle">—</dd>
-    </dl>
+  <section class="card" id="empty">
+    <h2>ノートを読むと、ここに集計が出ます</h2>
+    <p class="sub">「ノートを開く」から、国内株式の表があるMarkdownファイルを選んでください。内容は端末の外に送られません。</p>
   </section>
+
+  <div id="app" hidden>
+    <section class="kpis" id="kpis" aria-label="合計"></section>
+    <section class="filters" id="filters" aria-label="絞り込み"></section>
+    <div class="charts">
+      <section class="card" id="gainChart"></section>
+      <section class="card" id="shareChart"></section>
+      <section class="card" id="incomeChart"></section>
+      <section class="card" id="monthChart"></section>
+    </div>
+    <section class="card">
+      <div class="head"><h2 id="listTitle"></h2></div>
+      <div class="sorts">
+        <select id="sortKey" aria-label="並べ替えの項目"></select>
+        <button class="btn" id="sortDir" type="button"></button>
+      </div>
+      <div class="scroll" id="tableBox"><table id="table"><thead></thead><tbody></tbody></table></div>
+      <div id="rows"></div>
+    </section>
+    <div class="more">
+      <section class="card" id="accounts"></section>
+      <section class="card" id="stepUps"></section>
+      <section class="card" id="funds"></section>
+      <section class="card" id="checks"></section>
+    </div>
+    <footer>
+      <p class="sub">数字はノートに書かれた値と、そこから計算した値です。税引前。</p>
+      <button class="btn" id="clear" type="button">この端末に保存した内容を消す</button>
+    </footer>
+  </div>
 </main>
+<dialog id="detail"></dialog>
+<div id="tip" hidden></div>
 
 <script id="core">
-// 画面に触れない処理（読み取り）
-function parseNote(text) {
-  const lines = text.replace(/^﻿/, '').split(/\r?\n/);
-  const accounts = [];
-  let account = null;
-  let header = null;
-  for (const line of lines) {
-    if (/^#{1,6}\s/.test(line)) {
-      const m = line.match(/^#{1,6}\s.*国内株式\s*-\s*(.+?)\s*$/);
-      account = m ? { name: m[1], count: 0 } : null;
-      if (account) accounts.push(account);
-      header = null;
+// ===== 読み取り・計算・検算（画面に触れない） =====
+const clean = s => s.replace(/\*\*/g, '').trim();
+
+// 先頭が数値のセルだけを数値にする。「未確認（前期100円）」などは null
+function num(cell) {
+  const m = clean(cell ?? '').match(/^([+\-−▲])?\s*[¥￥]?\s*([+\-−▲])?(\d[\d,]*(?:\.\d+)?)/);
+  if (!m) return null;
+  const v = Number(m[3].replace(/,/g, ''));
+  return /[-−▲]/.test((m[1] || '') + (m[2] || '')) ? -v : v;
+}
+
+function months(cell) {
+  return [...new Set((cell.match(/\d+/g) || []).map(Number).filter(m => m >= 1 && m <= 12))];
+}
+
+// 表の1行をセルに分ける（\| は区切りではなく文字として扱う）
+function splitRow(line) {
+  return line.trim().replace(/\\\|/g, '\u0000').replace(/^\||\|$/g, '').split('|').map(c => c.replace(/\u0000/g, '|').trim());
+}
+
+// 見出しごとに最初の表を取り出す
+function readTables(text) {
+  const tables = [];
+  const path = [];
+  let table = null, closed = false;
+  for (const line of text.replace(/^﻿/, '').split(/\r?\n/)) {
+    const h = line.match(/^(#{1,6})\s+(.*?)\s*$/);
+    if (h) {
+      path.length = h[1].length - 1;
+      path[h[1].length - 1] = h[2];
+      table = null; closed = false;
       continue;
     }
-    if (!account || !line.trim().startsWith('|')) continue;
-    const cells = line.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+    if (!line.trim().startsWith('|')) { if (table) closed = true; continue; }
+    if (closed) continue;
+    const cells = splitRow(line);
+    if (!table) { table = { path: path.filter(Boolean), header: cells, rows: [], uneven: [] }; tables.push(table); continue; }
     if (cells.every(c => /^:?-+:?$/.test(c))) continue;
-    if (!header) {
-      header = cells;
-      if (!header.includes('コード')) throw new Error('「' + account.name + '」の表に「コード」の列がありません');
-      continue;
-    }
-    if (cells[0].includes('小計')) continue;
-    if (cells[header.indexOf('コード')]) account.count++;
+    if (cells.length !== table.header.length) table.uneven.push(clean(cells[0]) || '（先頭が空の行）');
+    table.rows.push(Object.fromEntries(table.header.map((k, i) => [k, cells[i] ?? ''])));
   }
-  if (!accounts.length) throw new Error('「国内株式」の見出しが見つかりません。別のファイルを選んでいないか確かめてください');
-  const updated = text.match(/^last_updated:\s*(\S+)/m);
-  return { accounts, total: accounts.reduce((s, a) => s + a.count, 0), updated: updated ? updated[1] : null };
+  return tables;
+}
+
+const STOCK = ['コード', '銘柄名', '保有数', '買値', '買付額', '現在値', '現在額', '配当/株(¥)', '年間配当額', '総合利回り(取得)', '総合利回り(現在)', '優待内容', '権利月', '保有期間', '前回更新日', '株価URL'];
+const SUMMARY = ['買付額', '現在額', '年間配当額', '総合利回り(取得)', '総合利回り(現在)'];
+
+function parseNote(text) {
+  const tables = readTables(text);
+  const last = t => t.path[t.path.length - 1] || '';
+  const missing = [];
+  const need = (table, label, cols) => {
+    if (!table) { missing.push('見出し「' + label + '」の表'); return; }
+    for (const c of cols) if (!table.header.includes(c)) missing.push('「' + label + '」の列「' + c + '」');
+  };
+  const nameOf = t => last(t).match(/国内株式\s*-\s*(.+)$/)?.[1];
+  const under = re => tables.find(t => re.test(last(t)) && t.path.some(p => /年間株主優待集計/.test(p)));
+  const stock = tables.filter(nameOf);
+  const total = tables.find(t => /国内株式\s*全体合計/.test(last(t)));
+  const benefitSum = tables.find(t => /年間株主優待集計/.test(last(t)));
+  const benefit = under(/^内訳/);
+  const step = under(/^今後の段階アップ/);
+  const fund = tables.find(t => /投資信託/.test(last(t)));
+
+  if (!stock.length) throw new Error('「国内株式」の見出しが見つかりません。別のファイルを選んでいないか確かめてください');
+  for (const t of stock) need(t, '国内株式 - ' + nameOf(t), STOCK);
+  need(total, '国内株式 全体合計', [...SUMMARY, '含み損益']);
+  need(benefitSum, '年間株主優待集計', ['集計区分', '年間換算額']);
+  need(benefit, '内訳', ['コード', '銘柄', '優待（換算の対象）', '年間換算額']);
+  if (step) need(step, '今後の段階アップ', ['時期', '銘柄', '変化', '年間額への影響']);
+  if (fund) need(fund, '投資信託', ['銘柄名', '口座', '保有口数', '取得単価', '最新基準価額', '現在評価額', 'トータルリターン (含み損益)']);
+  if (missing.length) throw new Error('ノートに次のものが見つかりません：' + missing.join('、'));
+
+  const summary = r => ({ cost: num(r['買付額']), value: num(r['現在額']), dividend: num(r['年間配当額']), yieldCost: num(r['総合利回り(取得)']), yieldNow: num(r['総合利回り(現在)']) });
+  const holdings = [], subtotals = {};
+  for (const t of stock) {
+    const account = nameOf(t);
+    for (const r of t.rows) {
+      const cells = Object.values(r);
+      if (cells.some(v => clean(v) === '小計')) {
+        subtotals[account] = { ...summary(r), gain: num((cells.find(v => /含み損益/.test(v)) || '').replace(/^.*含み損益\s*[:：]\s*/, '')) };
+        continue;
+      }
+      const code = clean(r['コード']);
+      if (!code && !clean(r['銘柄名'])) continue;
+      holdings.push({
+        code, account, name: clean(r['銘柄名']), shares: num(r['保有数']), buy: num(r['買値']), cost: num(r['買付額']),
+        price: num(r['現在値']), value: num(r['現在額']), perShare: num(r['配当/株(¥)']), dividend: num(r['年間配当額']),
+        notedYieldCost: num(r['総合利回り(取得)']), notedYieldNow: num(r['総合利回り(現在)']),
+        perk: clean(r['優待内容']), months: months(r['権利月']), monthText: clean(r['権利月']), period: clean(r['保有期間']),
+        date: clean(r['前回更新日']), url: clean(r['株価URL']),
+      });
+    }
+  }
+  const isTotal = v => /^(合計|年間の株主優待額)/.test(clean(v));
+  const tr = total.rows[0] || {};
+  const stepRows = step ? step.rows : [], fundRows = fund ? fund.rows : [];
+  return {
+    updated: text.match(/^last_updated:\s*(\S+)/m)?.[1] ?? null,
+    accounts: stock.map(nameOf),
+    holdings,
+    benefits: benefit.rows.map(r => ({ code: clean(r['コード']), name: clean(r['銘柄']), text: clean(r['優待（換算の対象）']), amount: num(r['年間換算額']) })),
+    stepUps: stepRows.filter(r => !isTotal(r['時期'])).map(r => ({ when: clean(r['時期']), name: clean(r['銘柄']), change: clean(r['変化']), effect: clean(r['年間額への影響']) })),
+    stepUpTotal: clean(stepRows.find(r => isTotal(r['時期']))?.['年間額への影響'] ?? ''),
+    funds: fundRows.filter(r => !isTotal(r['銘柄名'])).map(r => ({ name: clean(r['銘柄名']), account: clean(r['口座']), units: num(r['保有口数']), buy: num(r['取得単価']), price: num(r['最新基準価額']), value: num(r['現在評価額']), gain: num(r['トータルリターン (含み損益)']) })),
+    reported: { subtotals, total: { ...summary(tr), gain: num(tr['含み損益']) }, benefit: num(benefitSum.rows.find(r => isTotal(r['集計区分']))?.['年間換算額']) },
+    dividendExceptions: [...text.matchAll(/^※\s*([0-9A-Z]{4})の年間配当額/gm)].map(m => m[1]),
+    uneven: [...stock, total, benefitSum, benefit, step, fund].filter(Boolean).flatMap(t => t.uneven.map(n => last(t) + '：' + n)),
+  };
+}
+
+const add = (list, f) => list.reduce((s, x) => s + (f(x) ?? 0), 0);
+const ratio = (a, b) => (a == null || !b ? null : a / b);
+
+// 銘柄ごとの計算値を足す
+function enrich(note) {
+  const amounts = new Map();
+  for (const b of note.benefits) amounts.set(b.code, (amounts.get(b.code) || 0) + (b.amount ?? 0));
+  const all = add(note.holdings, h => h.value);
+  const seen = new Set();
+  return note.holdings.map((h, id) => {
+    const benefit = seen.has(h.code) ? 0 : amounts.get(h.code) || 0; // 同じコードは最初の1行だけ
+    seen.add(h.code);
+    const gain = h.cost == null || h.value == null ? null : h.value - h.cost;
+    const income = h.dividend == null ? null : h.dividend + benefit;
+    return { ...h, id, benefit, gain, income, rate: ratio(gain, h.cost), share: ratio(h.value, all), yieldCost: ratio(income, h.cost), yieldNow: ratio(income, h.value) };
+  });
+}
+
+function totals(list) {
+  const t = { count: list.length, cost: add(list, h => h.cost), value: add(list, h => h.value), gain: add(list, h => h.gain), dividend: add(list, h => h.dividend), benefit: add(list, h => h.benefit) };
+  const income = t.dividend + t.benefit;
+  return { ...t, rate: ratio(t.gain, t.cost), yieldCost: ratio(income, t.cost), yieldNow: ratio(income, t.value) };
+}
+
+function priceDate(list) {
+  return list.map(h => h.date).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort().pop() ?? null;
+}
+function daysSince(date, now = new Date()) {
+  const [y, m, d] = date.split('-').map(Number);
+  return Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate()) - new Date(y, m - 1, d)) / 864e5);
+}
+
+function runChecks(note, list) {
+  const out = [];
+  const yen = v => v.toLocaleString('ja-JP', { maximumFractionDigits: 2 });
+  const tag = h => h.name + '（' + h.code + '）';
+  const mul = (a, b) => (a == null || b == null ? null : a * b);
+  const check = (title, fn) => { const bad = []; fn(bad); out.push({ title, bad }); };
+  const unreadable = (bad, label, ...v) => { if (v.every(x => x != null)) return false; bad.push(label + '：数値を読めません'); return true; };
+  const same = (bad, label, calc, noted, tolerance = 0.999) => {
+    if (!unreadable(bad, label, calc, noted) && Math.abs(calc - noted) > tolerance) bad.push(label + '：計算 ' + yen(calc) + '、ノート ' + yen(noted));
+  };
+  const sameYield = (bad, label, calc, noted) => {
+    if (!unreadable(bad, label, calc, noted) && Math.abs(calc * 100 - noted) > 0.01 + 1e-9) bad.push(label + '：計算 ' + (calc * 100).toFixed(2) + '%、ノート ' + noted.toFixed(2) + '%');
+  };
+  const sameSummary = (bad, label, t, r) => {
+    if (!r) { bad.push(label + '：小計の行がありません'); return; }
+    same(bad, label + ' 買付額', t.cost, r.cost);
+    same(bad, label + ' 現在額', t.value, r.value);
+    same(bad, label + ' 年間配当額', t.dividend, r.dividend);
+    same(bad, label + ' 含み損益', t.gain, r.gain);
+  };
+  const groups = note.accounts.map(a => [a, totals(list.filter(h => h.account === a)), note.reported.subtotals[a]]);
+  const whole = ['全体', totals(list), note.reported.total];
+  const skip = note.dividendExceptions;
+
+  check('保有数×単価が、買付額・現在額と一致する', bad => {
+    for (const h of list) {
+      same(bad, tag(h) + ' 買付額', mul(h.shares, h.buy), h.cost);
+      same(bad, tag(h) + ' 現在額', mul(h.shares, h.price), h.value);
+    }
+  });
+  check('保有数×配当/株が、年間配当額と一致する' + (skip.length ? '（ノートの注記により ' + skip.join('、') + ' は対象外）' : ''), bad => {
+    for (const h of list) {
+      if (skip.includes(h.code)) unreadable(bad, tag(h), h.dividend);
+      else same(bad, tag(h), mul(h.shares, h.perShare), h.dividend);
+    }
+  });
+  check('口座ごとの行の和が、小計と一致する', bad => { for (const g of groups) sameSummary(bad, ...g); });
+  check('全口座の和が、全体合計と一致する', bad => sameSummary(bad, ...whole));
+  check('優待の内訳の和が、年間の株主優待額と一致する', bad => {
+    const held = new Set(list.map(h => h.code)), codes = note.benefits.map(b => b.code);
+    for (const b of note.benefits) {
+      unreadable(bad, tag(b), b.amount);
+      if (!held.has(b.code)) bad.push(tag(b) + '：保有銘柄の表にありません');
+    }
+    for (const c of new Set(codes.filter((x, i) => codes.indexOf(x) !== i))) bad.push(c + '：内訳に2行以上あります');
+    same(bad, '年間の優待額', add(note.benefits, b => b.amount), note.reported.benefit);
+  });
+  check('総合利回りの計算が、ノートの値と一致する', bad => {
+    for (const h of list) {
+      sameYield(bad, tag(h) + ' 取得', h.yieldCost, h.notedYieldCost);
+      sameYield(bad, tag(h) + ' 現在', h.yieldNow, h.notedYieldNow);
+    }
+    for (const [label, t, r] of [...groups, whole]) {
+      if (!r) continue;
+      sameYield(bad, label + ' 取得', t.yieldCost, r.yieldCost);
+      sameYield(bad, label + ' 現在', t.yieldNow, r.yieldNow);
+    }
+  });
+  check('投資信託の評価額と損益が、口数と単価から計算した値と一致する', bad => {
+    for (const f of note.funds) {
+      same(bad, f.name + ' 評価額', mul(f.units, f.price), f.value, 1);
+      same(bad, f.name + ' 損益', mul(f.units, f.price == null || f.buy == null ? null : f.price - f.buy), f.gain, 1);
+    }
+  });
+  check('表の列数と、株価の更新日がそろっている', bad => {
+    const latest = priceDate(list);
+    for (const u of note.uneven) bad.push(u + '：列の数が見出しと違います');
+    for (const h of list) if (!latest || h.date !== latest) bad.push(tag(h) + '：更新日が ' + (h.date || '空欄'));
+  });
+  return out;
+}
+
+function filterList(list, f) {
+  const norm = s => s.normalize('NFKC').toLowerCase().replace(/\s+/g, '');
+  const q = norm(f.query || '');
+  return list.filter(h => (!f.account || h.account === f.account) && (!f.benefit || h.benefit > 0) && (!f.loss || (h.gain ?? 0) < 0)
+    && (!f.month || h.months.includes(f.month)) && (!q || norm(h.code + ' ' + h.name).includes(q)));
+}
+// 値のない行は、昇順・降順のどちらでも最後
+function sortList(list, key, desc) {
+  const pick = h => (key === 'months' ? h.months[0] : h[key]) ?? null;
+  return [...list].sort((a, b) => {
+    const x = pick(a), y = pick(b);
+    if (x == null || y == null) return (x == null) - (y == null) || a.id - b.id;
+    const c = typeof x === 'string' ? x.localeCompare(y, 'ja') : x - y;
+    return (desc ? -c : c) || a.id - b.id;
+  });
 }
 </script>
 
@@ -98,66 +460,292 @@ function parseNote(text) {
 (() => {
   const $ = id => document.getElementById(id);
   const KEY = 'portfolio-dashboard:note';
+  const VIEW = 'portfolio-dashboard:view';
   const canPick = typeof window.showOpenFilePicker === 'function';
-  let handle = null;
+  let handle = null, note = null, list = [], syncFilters = () => {};
+  const NO_FILTER = { account: '', benefit: false, loss: false, month: 0, query: '' };
+  const filter = { ...NO_FILTER };
+  const view = { sort: 'value', desc: true, gainBy: 'gain' };
 
+  // ----- 部品 -----
+  function el(tag, props = {}, ...kids) {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(props)) {
+      if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+      else if (v !== '') e.setAttribute(k, v);
+    }
+    e.append(...kids.flat().filter(x => x != null));
+    return e;
+  }
+  const yen = v => (v == null ? '—' : '¥' + Math.round(v).toLocaleString('ja-JP'));
+  const exact = v => (v == null ? '—' : '¥' + v.toLocaleString('ja-JP', { maximumFractionDigits: 2 }));
+  const mark = v => (v > 0 ? '+' : v < 0 ? '−' : '');
+  const signed = v => (v == null ? '—' : mark(Math.round(v)) + '¥' + Math.abs(Math.round(v)).toLocaleString('ja-JP'));
+  const pct = (v, d = 2) => (v == null ? '—' : (v * 100).toFixed(d) + '%');
+  const signedPct = (v, d = 1) => (v == null ? '—' : mark(Number((v * 100).toFixed(d))) + Math.abs(v * 100).toFixed(d) + '%');
+  const tone = v => (v > 0 ? 'up' : v < 0 ? 'down' : '');
   const say = text => { $('message').textContent = text; };
+  const pressed = on => String(!!on);
+  const saveView = () => { try { localStorage.setItem(VIEW, JSON.stringify(view)); } catch { /* 保存できなくても表示は続ける */ } };
 
-  function show(note) {
-    const r = parseNote(note.text);
-    $('count').textContent = r.total + '銘柄';
-    $('detail').textContent = r.accounts.map(a => a.name + ' ' + a.count).join('、') + (r.updated ? '（ノートの更新日 ' + r.updated + '）' : '');
-    $('source').textContent = new Date(note.readAt).toLocaleString('ja-JP', { dateStyle: 'medium', timeStyle: 'short' }) + ' に読んだ内容';
+  // ----- 吹き出し（マウスとキーボード） -----
+  const hideTip = () => { $('tip').hidden = true; };
+  function withTip(node, text) {
+    const at = (x, y) => {
+      const t = $('tip');
+      t.textContent = text; t.hidden = false;
+      t.style.left = Math.max(8, Math.min(x + 14, innerWidth - t.offsetWidth - 8)) + 'px';
+      t.style.top = (y + 18 + t.offsetHeight > innerHeight ? y - t.offsetHeight - 10 : y + 18) + 'px';
+    };
+    node.addEventListener('pointermove', e => { if (e.pointerType === 'mouse') at(e.clientX, e.clientY); });
+    node.addEventListener('focus', () => { if (node.matches(':focus-visible')) { const r = node.getBoundingClientRect(); at(r.left + r.width / 3, r.bottom - 14); } });
+    for (const ev of ['pointerleave', 'blur', 'click']) node.addEventListener(ev, hideTip);
+    return node;
+  }
+  const summaryOf = h => [h.name + '（' + h.code + '）', '現在額 ' + yen(h.value) + '（構成比 ' + pct(h.share) + '）', '含み損益 ' + signed(h.gain) + '（' + signedPct(h.rate) + '）', '年間配当 ' + exact(h.dividend) + '、優待 ' + yen(h.benefit)].join('\n');
+  const countText = n => (n === list.length ? n + '銘柄' : list.length + '銘柄中' + n + '銘柄');
+
+  // ----- 見出しの数字 -----
+  function renderKpis(t) {
+    const tile = (label, value, extra, cls = '') => el('div', { class: 'card kpi ' + cls }, el('p', { class: 'sub' }, label), el('p', { class: 'value' }, value), extra);
+    $('kpis').replaceChildren(
+      tile('国内株式の現在額（' + countText(t.count) + '）', yen(t.value), el('p', { class: 'delta ' + tone(t.gain) }, '含み損益 ' + signed(t.gain) + '（' + signedPct(t.rate, 2) + '）'), 'hero'),
+      tile('年間配当', yen(t.dividend)),
+      tile('年間優待', yen(t.benefit)),
+      tile('総合利回り（取得）', pct(t.yieldCost)),
+      tile('総合利回り（現在）', pct(t.yieldNow)),
+    );
   }
 
-  // 前回の内容（この端末の中だけに保存）
-  function storeWorks() {
-    try { localStorage.setItem(KEY + ':test', '1'); localStorage.removeItem(KEY + ':test'); return true; } catch { return false; }
-  }
-  function loadSaved() {
-    try { return JSON.parse(localStorage.getItem(KEY)); } catch { return null; }
+  // ----- 絞り込み -----
+  function buildFilters() {
+    const chips = [];
+    const chip = (label, on, change) => {
+      const b = el('button', { class: 'chip', type: 'button', onclick: () => { change(); render(); } }, label);
+      chips.push([b, on]);
+      return b;
+    };
+    const search = el('input', { type: 'search', placeholder: '銘柄名・コードで検索', 'aria-label': '銘柄名・コードで検索', oninput: e => { filter.query = e.target.value; render(); } });
+    search.value = filter.query;
+    const reset = el('button', { class: 'btn', type: 'button', onclick: () => { Object.assign(filter, NO_FILTER); search.value = ''; render(); } }, '絞り込みを解除');
+    $('filters').replaceChildren(
+      chip('すべて', () => !filter.account, () => { filter.account = ''; }),
+      ...note.accounts.map(a => chip(a, () => filter.account === a, () => { filter.account = a; })),
+      el('span', { class: 'gap' }),
+      chip('優待あり', () => filter.benefit, () => { filter.benefit = !filter.benefit; }),
+      chip('含み損', () => filter.loss, () => { filter.loss = !filter.loss; }),
+      search, reset);
+    syncFilters = () => {
+      for (const [b, on] of chips) b.setAttribute('aria-pressed', pressed(on()));
+      reset.hidden = !(filter.account || filter.benefit || filter.loss || filter.month || filter.query);
+    };
   }
 
+  // ----- グラフ -----
+  const none = () => el('p', { class: 'none' }, '当てはまる銘柄がありません');
+  const title = (text, side) => el('div', { class: 'head' }, el('h2', {}, text), typeof side === 'string' ? el('span', { class: 'sub' }, side) : side);
+  const piece = (color, width) => { const i = el('i'); i.style.width = width + '%'; i.style.background = 'var(--' + color + ')'; return i; };
+  const bar = (h, plot, main, small) => withTip(el('button', { class: small ? 'bar two' : 'bar', type: 'button', onclick: () => openDetail(h) }, el('span', { class: 'name' }, h.name), plot, el('span', { class: 'num' }, main, small ? el('small', {}, small) : null)), summaryOf(h));
+
+  function renderGain(rows) {
+    const by = view.gainBy, other = by === 'gain' ? 'rate' : 'gain';
+    const sorted = sortList(rows.filter(h => h[by] != null), by, true);
+    const split = sorted.length > 10;
+    const shown = split ? [...sorted.slice(0, 5), ...sorted.slice(-5)] : sorted;
+    const max = Math.max(0, ...shown.map(h => h[by])), min = Math.min(0, ...shown.map(h => h[by]));
+    const span = max - min || 1, zero = -min / span * 100;
+    const fmt = { gain: signed, rate: v => signedPct(v) };
+    const bars = shown.map(h => {
+      const minus = h[by] < 0, w = Math.abs(h[by]) / span * 100;
+      const i = piece(minus ? 'down' : 'up', w);
+      if (minus) i.className = 'neg';
+      i.style.left = (minus ? zero - w : zero) + '%';
+      const plot = el('span', { class: 'plot signed' }, i);
+      plot.style.setProperty('--zero', zero + '%');
+      return bar(h, plot, fmt[by](h[by]), fmt[other](h[other]));
+    });
+    if (split) bars.splice(5, 0, el('hr', { class: 'rule' }));
+    const seg = el('div', { class: 'seg', role: 'group', 'aria-label': '損益の並び' }, [['gain', '金額'], ['rate', '率']].map(([k, label]) =>
+      el('button', { type: 'button', 'aria-pressed': pressed(by === k), onclick: () => { view.gainBy = k; saveView(); render(); } }, label)));
+    $('gainChart').replaceChildren(title(split ? '損益：上位5・下位5' : '損益', seg), ...(bars.length ? bars : [none()]));
+  }
+
+  function renderShare(rows) {
+    const top = sortList(rows.filter(h => h.share != null), 'share', true).slice(0, 10);
+    $('shareChart').replaceChildren(
+      title('構成比：上位' + top.length + '銘柄', '合わせて国内株式の ' + pct(add(top, h => h.share), 1)),
+      ...(top.length ? top.map(h => bar(h, el('span', { class: 'plot' }, piece('share', h.share / top[0].share * 100)), pct(h.share), yen(h.value))) : [none()]));
+  }
+
+  function renderIncome(rows) {
+    const top = sortList(rows.filter(h => h.income > 0), 'income', true).slice(0, 10);
+    const key = (color, text) => { const i = el('i'); i.style.background = 'var(--' + color + ')'; return el('span', {}, i, text); };
+    $('incomeChart').replaceChildren(
+      title('年間の配当＋優待：上位' + top.length + '銘柄', el('span', { class: 'legend' }, key('dividend', '配当'), key('benefit', '優待'))),
+      ...(top.length ? top.map(h => bar(h, el('span', { class: 'plot' }, ['dividend', 'benefit'].filter(k => h[k] > 0).map(k => piece(k, h[k] / top[0].income * 100))), yen(h.income))) : [none()]));
+  }
+
+  function renderMonths(rows) {
+    const now = new Date().getMonth() + 1, next = now % 12 + 1;
+    const byMonth = Array.from({ length: 12 }, (_, i) => rows.filter(h => h.months.includes(i + 1)));
+    const max = Math.max(1, ...byMonth.map(l => l.length));
+    const names = m => {
+      const l = sortList(byMonth[m - 1], 'value', true);
+      return l.length ? l.slice(0, 8).map(h => h.name).join('、') + (l.length > 8 ? ' ほか' + (l.length - 8) + '銘柄' : '') : 'なし';
+    };
+    $('monthChart').replaceChildren(
+      title('権利月の銘柄数', '月を押すと絞り込み'),
+      el('div', { class: 'months' }, byMonth.map((l, i) => {
+        const m = i + 1, b = el('i');
+        b.style.height = l.length / max * 88 + 'px';
+        return el('button', { type: 'button', class: m === now || m === next ? 'near' : '', 'aria-pressed': pressed(filter.month === m), 'aria-label': m + '月 ' + l.length + '銘柄', onclick: () => { filter.month = filter.month === m ? 0 : m; render(); } },
+          el('span', { class: 'col' }, l.length ? String(l.length) : null, b), el('span', { class: 'lab' }, String(m)));
+      })),
+      el('div', { class: 'soon' },
+        el('p', {}, el('b', {}, '今月（' + now + '月） '), names(now)),
+        el('p', {}, el('b', {}, '来月（' + next + '月） '), names(next)),
+        el('p', { class: 'sub' }, '権利付最終日は各社の開示で確認してください。')));
+  }
+
+  // ----- 一覧 -----
+  const COLS = [
+    ['code', 'コード', h => h.code, 'l'], ['name', '銘柄名', h => h.name, 'l'], ['account', '口座', h => h.account, 'l'],
+    ['value', '現在額', h => yen(h.value)], ['share', '構成比', h => pct(h.share)], ['gain', '含み損益', h => signed(h.gain)], ['rate', '損益率', h => signedPct(h.rate)],
+    ['dividend', '年間配当', h => yen(h.dividend)], ['benefit', '年間優待', h => yen(h.benefit)],
+    ['yieldCost', '利回り(取得)', h => pct(h.yieldCost)], ['yieldNow', '利回り(現在)', h => pct(h.yieldNow)], ['months', '権利月', h => h.monthText, 'l'],
+  ];
+  const isText = key => ['code', 'name', 'account', 'months'].includes(key);
+  function setSort(key) {
+    view.desc = view.sort === key ? !view.desc : !isText(key);
+    view.sort = key;
+    saveView(); render();
+  }
+  function renderList(rows) {
+    const sorted = sortList(rows, view.sort, view.desc);
+    const focused = document.activeElement?.dataset.sort;
+    $('listTitle').textContent = '保有銘柄（' + countText(rows.length) + '）';
+    $('table').tHead.replaceChildren(el('tr', {}, COLS.map(([k, label, , cls = '']) => {
+      const th = el('th', { class: cls, scope: 'col' }, el('button', { type: 'button', 'data-sort': k, onclick: () => setSort(k) }, label + (view.sort === k ? (view.desc ? ' ▼' : ' ▲') : '')));
+      if (view.sort === k) th.setAttribute('aria-sort', view.desc ? 'descending' : 'ascending');
+      return th;
+    })));
+    if (focused) $('table').querySelector('[data-sort="' + focused + '"]').focus();
+    $('table').tBodies[0].replaceChildren(...sorted.map(h => el('tr', { class: 'pick', onclick: () => openDetail(h) }, COLS.map(([k, , f, cls = '']) =>
+      el('td', { class: k === 'gain' || k === 'rate' ? tone(h[k]) : cls }, k === 'name' ? el('button', { class: 'link', type: 'button' }, f(h)) : f(h))))));
+    const extra = ['code', 'name', 'value', 'gain', 'rate'].includes(view.sort) ? null : COLS.find(c => c[0] === view.sort);
+    $('rows').replaceChildren(...(sorted.length ? sorted.map(h => el('button', { class: 'row', type: 'button', onclick: () => openDetail(h) },
+      el('span', { class: 'name' }, h.name), el('span', { class: 'right sub' }, extra ? extra[1] + ' ' + extra[2](h) : h.code),
+      el('span', {}, yen(h.value)), el('span', { class: 'right ' + tone(h.gain) }, signed(h.gain) + '　' + signedPct(h.rate)))) : [none()]));
+    $('sortKey').value = view.sort;
+    $('sortDir').textContent = isText(view.sort) ? (view.desc ? '逆順' : '昇順') : (view.desc ? '大きい順' : '小さい順');
+  }
+
+  // ----- 詳細 -----
+  function openDetail(h) {
+    const d = $('detail'), basis = note.benefits.find(b => b.code === h.code);
+    const rows = [
+      ['口座', h.account], ['保有数', h.shares == null ? '—' : h.shares.toLocaleString('ja-JP') + '株'], ['買値 → 現在値', exact(h.buy) + ' → ' + exact(h.price)],
+      ['買付額', yen(h.cost)], ['現在額', yen(h.value) + '（構成比 ' + pct(h.share) + '）'], ['含み損益', signed(h.gain) + '（' + signedPct(h.rate) + '）', tone(h.gain)],
+      ['年間配当', exact(h.dividend) + '（1株 ' + exact(h.perShare) + '）'], ['年間優待', yen(h.benefit)], ['総合利回り', '取得 ' + pct(h.yieldCost) + '、現在 ' + pct(h.yieldNow)],
+      ['権利月', h.monthText || '—'], ['保有期間', h.period || '—'], ['優待内容', h.perk || '—', 'text'],
+    ];
+    if (basis) rows.push(['優待の換算', basis.text, 'text']);
+    d.replaceChildren(
+      el('h2', {}, h.name + '（' + h.code + '）'),
+      el('dl', {}, rows.flatMap(([k, v, cls = '']) => [el('dt', {}, k), el('dd', { class: cls }, v)])),
+      el('div', { class: 'foot' },
+        h.url.startsWith('https://finance.yahoo.co.jp/') ? el('a', { href: h.url, target: '_blank', rel: 'noopener noreferrer' }, '株価ページを開く') : el('span'),
+        el('button', { class: 'btn', type: 'button', onclick: () => d.close() }, '閉じる')));
+    d.showModal();
+    d.scrollTop = 0;
+  }
+  // 枠の外を押したら閉じる
+  $('detail').addEventListener('click', e => {
+    const r = $('detail').getBoundingClientRect();
+    if (e.target === $('detail') && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) $('detail').close();
+  });
+
+  // ----- 絞り込みの影響を受けない表 -----
+  function table(head, rows) {
+    return el('div', { class: 'scroll' }, el('table', { class: 'stack' },
+      el('thead', {}, el('tr', {}, head.map(([label, cls = '']) => el('th', { class: cls, scope: 'col' }, label)))),
+      el('tbody', {}, rows.map(r => el('tr', {}, r.map((c, i) => {
+        const [v, color] = Array.isArray(c) ? c : [c, ''];
+        return el('td', { class: [head[i][1] || '', color].join(' ').trim(), 'data-label': head[i][0] }, el('span', {}, v));
+      }))))));
+  }
+  function renderFixed(checks) {
+    const line = (name, t) => [name, String(t.count), yen(t.cost), yen(t.value), [signed(t.gain), tone(t.gain)], [signedPct(t.rate), tone(t.rate)], yen(t.dividend), yen(t.benefit), pct(t.yieldCost), pct(t.yieldNow)];
+    $('accounts').replaceChildren(title('口座別の集計', '絞り込みの影響を受けません'), table(
+      [['口座', 'l'], ['銘柄数'], ['買付額'], ['現在額'], ['含み損益'], ['損益率'], ['年間配当'], ['年間優待'], ['利回り(取得)'], ['利回り(現在)']],
+      [...note.accounts.map(a => line(a, totals(list.filter(h => h.account === a)))), line('合計', totals(list))]));
+    $('stepUps').hidden = !note.stepUps.length;
+    $('stepUps').replaceChildren(title('優待の段階アップ', note.stepUpTotal ? '年間額への影響 合計 ' + note.stepUpTotal : null), table(
+      [['時期', 'l'], ['銘柄', 'l'], ['変化', 'l wrap'], ['年間額への影響']], note.stepUps.map(s => [s.when, s.name, s.change, s.effect])));
+    $('funds').hidden = !note.funds.length;
+    $('funds').replaceChildren(title('投資信託', '上の合計には含みません'), table(
+      [['銘柄名', 'l wrap'], ['口座', 'l'], ['保有口数（万口）'], ['取得単価'], ['基準価額'], ['評価額'], ['損益']],
+      note.funds.map(f => [f.name, f.account, f.units == null ? '—' : String(f.units), yen(f.buy), yen(f.price), yen(f.value), [signed(f.gain), tone(f.gain)]])));
+    $('checks').replaceChildren(title('検算の結果', 'ずれがあってもノートは変更しません'), el('ul', { class: 'checks' }, checks.map(c => el('li', {},
+      el('b', { class: c.bad.length ? 'warn' : 'ok' }, c.bad.length ? '! ' + c.bad.length + '件' : '✓ OK'),
+      el('div', {}, c.title, c.bad.length ? el('ul', {}, c.bad.map(b => el('li', {}, b))) : null)))));
+  }
+
+  function render() {
+    const rows = filterList(list, filter);
+    hideTip();
+    syncFilters();
+    renderKpis(totals(rows));
+    renderGain(rows); renderShare(rows); renderIncome(rows);
+    renderMonths(filterList(list, { ...filter, month: 0 }));
+    renderList(rows);
+  }
+
+  function show(saved) {
+    const parsed = parseNote(saved.text); // 読めなければ、ここで止まり表示は変わらない
+    note = parsed;
+    list = enrich(note);
+    if (!note.accounts.includes(filter.account)) filter.account = '';
+    const checks = runChecks(note, list), bad = add(checks, c => c.bad.length);
+    const date = priceDate(list), days = date ? daysSince(date) : null, old = days == null || days >= 5;
+    $('priceDate').textContent = date ? '株価 ' + date + '（' + (days <= 0 ? '今日' : days + '日前') + '）' + (old ? ' ! 古い可能性' : '') : '! 株価の日付が不明';
+    $('priceDate').className = old ? 'warn' : '';
+    $('checkPill').textContent = bad ? '! 検算 要確認 ' + bad + '件' : '✓ 検算 OK';
+    $('checkPill').className = 'pill ' + (bad ? 'warn' : 'ok');
+    $('readAt').textContent = new Date(saved.readAt).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) + ' に読んだ内容';
+    $('status').hidden = $('app').hidden = false;
+    $('empty').hidden = true;
+    buildFilters(); renderFixed(checks); render();
+  }
+
+  // ----- ファイルと保存（この端末の中だけ） -----
   async function readFile(file) {
-    const note = { text: await file.text(), readAt: Date.now() };
-    show(note); // 読めないファイルなら、ここで止まり保存しない
+    const saved = { text: await file.text(), readAt: Date.now() };
+    show(saved);
     say('');
-    try {
-      localStorage.setItem(KEY, JSON.stringify(note));
-      $('clear').hidden = false;
-    } catch { say('読み込めましたが、この端末には内容を保存できませんでした'); }
+    try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch { say('表示しましたが、この端末には内容を保存できませんでした'); }
   }
-
-  // ファイルの場所の記憶（PCのChromeなど）
   function db(mode, run) {
     return new Promise((resolve, reject) => {
       const open = indexedDB.open('portfolio-dashboard', 1);
       open.onupgradeneeded = () => open.result.createObjectStore('handles');
       open.onerror = () => reject(open.error);
       open.onsuccess = () => {
-        const tx = open.result.transaction('handles', mode);
-        const req = run(tx.objectStore('handles'));
+        const tx = open.result.transaction('handles', mode), req = run(tx.objectStore('handles'));
         tx.oncomplete = () => { open.result.close(); resolve(req.result); };
         tx.onabort = tx.onerror = () => { open.result.close(); reject(tx.error); };
       };
     });
   }
-  async function remember(h) {
-    handle = h;
-    $('refresh').hidden = false;
-    try { await db('readwrite', s => s.put(h, 'note')); $('envHandle').textContent = '記憶した'; }
-    catch { $('envHandle').textContent = '記憶できない'; }
-  }
-
   const guard = fn => async (...args) => {
-    try { await fn(...args); }
-    catch (e) { if (e.name !== 'AbortError') say('読めませんでした：' + e.message); }
+    try { await fn(...args); } catch (e) { if (e.name !== 'AbortError') say('読めませんでした：' + e.message); }
   };
-
   $('pick').addEventListener('click', guard(async () => {
     const [h] = await window.showOpenFilePicker();
     await readFile(await h.getFile());
-    await remember(h);
+    handle = h;
+    $('refresh').hidden = false;
+    await db('readwrite', s => s.put(h, 'note')).catch(() => {}); // 記憶できなければ、次回は選び直す
   }));
   $('refresh').addEventListener('click', guard(async () => {
     if (await handle.requestPermission({ mode: 'read' }) !== 'granted') { say('読み取りが許可されませんでした'); return; }
@@ -168,39 +756,32 @@ function parseNote(text) {
     if (!file) return;
     try { await readFile(file); } finally { e.target.value = ''; }
   }));
+  addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('drop'); });
+  addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('drop'); });
+  addEventListener('drop', guard(async e => {
+    e.preventDefault();
+    document.body.classList.remove('drop');
+    if (e.dataTransfer.files[0]) await readFile(e.dataTransfer.files[0]);
+  }));
   $('clear').addEventListener('click', guard(async () => {
     localStorage.removeItem(KEY);
-    handle = null;
+    localStorage.removeItem(VIEW);
     if (canPick) await db('readwrite', s => s.clear()).catch(() => {});
-    $('clear').hidden = $('refresh').hidden = true;
-    $('count').textContent = '—';
-    $('detail').textContent = 'まだノートを読んでいません';
-    $('source').textContent = '';
-    if (canPick) $('envHandle').textContent = '対応（記憶なし）';
-    say('');
+    location.reload();
   }));
+  $('sortKey').append(...COLS.map(([k, label]) => el('option', { value: k }, label)));
+  $('sortKey').addEventListener('change', e => { view.sort = e.target.value; view.desc = !isText(view.sort); saveView(); render(); });
+  $('sortDir').addEventListener('click', () => { view.desc = !view.desc; saveView(); render(); });
 
-  // 起動
-  $('envScript').textContent = '動作中';
-  $('envOpen').textContent = location.protocol === 'file:' ? '端末のファイル' : /^https?:$/.test(location.protocol) ? 'Webページ' : location.protocol;
-  $('envStore').textContent = storeWorks() ? '使える' : '使えない';
-  $('envHandle').textContent = canPick ? '対応（記憶なし）' : '非対応（毎回選ぶ）';
+  // ----- 起動 -----
   $('pick').hidden = !canPick;
   $('fileLabel').hidden = canPick;
-
-  const saved = loadSaved();
-  if (saved) {
-    $('clear').hidden = false;
-    try { show(saved); } catch (e) { say('前回の内容を表示できませんでした：' + e.message); }
-  }
-  if (canPick) {
-    db('readonly', s => s.get('note')).then(h => {
-      if (!h) return;
-      handle = h;
-      $('refresh').hidden = false;
-      $('envHandle').textContent = '前回の場所を記憶中';
-    }).catch(() => { $('envHandle').textContent = '記憶できない'; });
-  }
+  const load = key => { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } };
+  const v = load(VIEW);
+  if (v && COLS.some(c => c[0] === v.sort)) Object.assign(view, { sort: v.sort, desc: !!v.desc, gainBy: v.gainBy === 'rate' ? 'rate' : 'gain' });
+  const saved = load(KEY);
+  if (saved) { try { show(saved); } catch (e) { say('前回の内容を表示できませんでした：' + e.message); } }
+  if (canPick) db('readonly', s => s.get('note')).then(h => { if (h) { handle = h; $('refresh').hidden = false; } }).catch(() => {});
 })();
 </script>
 </body>
