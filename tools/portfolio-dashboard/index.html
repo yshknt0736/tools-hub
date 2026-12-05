@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>ポートフォリオ（動作確認）</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f6f7f9; --card: #fff; --text: #191919; --sub: #666; --line: #dfe3ea; --accent: #2370cd; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111; --card: #191919; --text: #efefef; --sub: #9c9c9c; --line: #383838; --accent: #1b64be; }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 -apple-system, "Segoe UI", "Hiragino Sans", "Yu Gothic UI", Meiryo, sans-serif; }
+  main { max-width: 560px; margin: 0 auto; padding: 20px 16px 48px; }
+  h1 { font-size: 1.2rem; margin: 0 0 12px; }
+  h2 { font-size: 1rem; margin: 0 0 8px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+  .count { font-size: 2.6rem; font-weight: 700; line-height: 1.2; margin: 0; }
+  .sub { color: var(--sub); margin: 4px 0 0; overflow-wrap: anywhere; }
+  .actions { display: grid; gap: 10px; margin-bottom: 16px; }
+  .btn { display: flex; align-items: center; justify-content: center; min-height: 48px; padding: 8px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--text); font: inherit; cursor: pointer; }
+  .btn.main { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .btn:focus-visible, .btn:focus-within { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .file { position: absolute; width: 1px; height: 1px; opacity: 0; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; margin: 0; }
+  dt { color: var(--sub); }
+  dd { margin: 0; text-align: right; }
+  #message:empty { display: none; }
+  #message { border-left: 4px solid #dc3c3d; padding: 4px 12px; margin: 0 0 16px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>ポートフォリオ（動作確認）</h1>
+
+  <section>
+    <p class="count" id="count">—</p>
+    <p class="sub" id="detail">まだノートを読んでいません</p>
+    <p class="sub" id="source"></p>
+  </section>
+
+  <p id="message" role="alert"></p>
+
+  <div class="actions">
+    <button class="btn main" id="refresh" type="button" hidden>最新にする</button>
+    <button class="btn" id="pick" type="button" hidden>ノートを開く</button>
+    <label class="btn" id="fileLabel">ノートを開く<input class="file" id="file" type="file"></label>
+    <button class="btn" id="clear" type="button" hidden>保存した内容を消す</button>
+  </div>
+
+  <section>
+    <h2>この端末の対応</h2>
+    <dl>
+      <dt>画面の処理</dt><dd id="envScript">動いていません</dd>
+      <dt>開き方</dt><dd id="envOpen">—</dd>
+      <dt>内容の保存</dt><dd id="envStore">—</dd>
+      <dt>ファイルの場所の記憶</dt><dd id="envHandle">—</dd>
+    </dl>
+  </section>
+</main>
+
+<script id="core">
+// 画面に触れない処理（読み取り）
+function parseNote(text) {
+  const lines = text.replace(/^﻿/, '').split(/\r?\n/);
+  const accounts = [];
+  let account = null;
+  let header = null;
+  for (const line of lines) {
+    if (/^#{1,6}\s/.test(line)) {
+      const m = line.match(/^#{1,6}\s.*国内株式\s*-\s*(.+?)\s*$/);
+      account = m ? { name: m[1], count: 0 } : null;
+      if (account) accounts.push(account);
+      header = null;
+      continue;
+    }
+    if (!account || !line.trim().startsWith('|')) continue;
+    const cells = line.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+    if (cells.every(c => /^:?-+:?$/.test(c))) continue;
+    if (!header) {
+      header = cells;
+      if (!header.includes('コード')) throw new Error('「' + account.name + '」の表に「コード」の列がありません');
+      continue;
+    }
+    if (cells[0].includes('小計')) continue;
+    if (cells[header.indexOf('コード')]) account.count++;
+  }
+  if (!accounts.length) throw new Error('「国内株式」の見出しが見つかりません。別のファイルを選んでいないか確かめてください');
+  const updated = text.match(/^last_updated:\s*(\S+)/m);
+  return { accounts, total: accounts.reduce((s, a) => s + a.count, 0), updated: updated ? updated[1] : null };
+}
+</script>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const KEY = 'portfolio-dashboard:note';
+  const canPick = typeof window.showOpenFilePicker === 'function';
+  let handle = null;
+
+  const say = text => { $('message').textContent = text; };
+
+  function show(note) {
+    const r = parseNote(note.text);
+    $('count').textContent = r.total + '銘柄';
+    $('detail').textContent = r.accounts.map(a => a.name + ' ' + a.count).join('、') + (r.updated ? '（ノートの更新日 ' + r.updated + '）' : '');
+    $('source').textContent = new Date(note.readAt).toLocaleString('ja-JP', { dateStyle: 'medium', timeStyle: 'short' }) + ' に読んだ内容';
+  }
+
+  // 前回の内容（この端末の中だけに保存）
+  function storeWorks() {
+    try { localStorage.setItem(KEY + ':test', '1'); localStorage.removeItem(KEY + ':test'); return true; } catch { return false; }
+  }
+  function loadSaved() {
+    try { return JSON.parse(localStorage.getItem(KEY)); } catch { return null; }
+  }
+
+  async function readFile(file) {
+    const note = { text: await file.text(), readAt: Date.now() };
+    show(note); // 読めないファイルなら、ここで止まり保存しない
+    say('');
+    try {
+      localStorage.setItem(KEY, JSON.stringify(note));
+      $('clear').hidden = false;
+    } catch { say('読み込めましたが、この端末には内容を保存できませんでした'); }
+  }
+
+  // ファイルの場所の記憶（PCのChromeなど）
+  function db(mode, run) {
+    return new Promise((resolve, reject) => {
+      const open = indexedDB.open('portfolio-dashboard', 1);
+      open.onupgradeneeded = () => open.result.createObjectStore('handles');
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const tx = open.result.transaction('handles', mode);
+        const req = run(tx.objectStore('handles'));
+        tx.oncomplete = () => { open.result.close(); resolve(req.result); };
+        tx.onabort = tx.onerror = () => { open.result.close(); reject(tx.error); };
+      };
+    });
+  }
+  async function remember(h) {
+    handle = h;
+    $('refresh').hidden = false;
+    try { await db('readwrite', s => s.put(h, 'note')); $('envHandle').textContent = '記憶した'; }
+    catch { $('envHandle').textContent = '記憶できない'; }
+  }
+
+  const guard = fn => async (...args) => {
+    try { await fn(...args); }
+    catch (e) { if (e.name !== 'AbortError') say('読めませんでした：' + e.message); }
+  };
+
+  $('pick').addEventListener('click', guard(async () => {
+    const [h] = await window.showOpenFilePicker();
+    await readFile(await h.getFile());
+    await remember(h);
+  }));
+  $('refresh').addEventListener('click', guard(async () => {
+    if (await handle.requestPermission({ mode: 'read' }) !== 'granted') { say('読み取りが許可されませんでした'); return; }
+    await readFile(await handle.getFile());
+  }));
+  $('file').addEventListener('change', guard(async e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try { await readFile(file); } finally { e.target.value = ''; }
+  }));
+  $('clear').addEventListener('click', guard(async () => {
+    localStorage.removeItem(KEY);
+    handle = null;
+    if (canPick) await db('readwrite', s => s.clear()).catch(() => {});
+    $('clear').hidden = $('refresh').hidden = true;
+    $('count').textContent = '—';
+    $('detail').textContent = 'まだノートを読んでいません';
+    $('source').textContent = '';
+    if (canPick) $('envHandle').textContent = '対応（記憶なし）';
+    say('');
+  }));
+
+  // 起動
+  $('envScript').textContent = '動作中';
+  $('envOpen').textContent = location.protocol === 'file:' ? '端末のファイル' : /^https?:$/.test(location.protocol) ? 'Webページ' : location.protocol;
+  $('envStore').textContent = storeWorks() ? '使える' : '使えない';
+  $('envHandle').textContent = canPick ? '対応（記憶なし）' : '非対応（毎回選ぶ）';
+  $('pick').hidden = !canPick;
+  $('fileLabel').hidden = canPick;
+
+  const saved = loadSaved();
+  if (saved) {
+    $('clear').hidden = false;
+    try { show(saved); } catch (e) { say('前回の内容を表示できませんでした：' + e.message); }
+  }
+  if (canPick) {
+    db('readonly', s => s.get('note')).then(h => {
+      if (!h) return;
+      handle = h;
+      $('refresh').hidden = false;
+      $('envHandle').textContent = '前回の場所を記憶中';
+    }).catch(() => { $('envHandle').textContent = '記憶できない'; });
+  }
+})();
+</script>
+</body>
+</html>
