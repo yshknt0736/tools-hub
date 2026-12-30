@@ -315,7 +315,7 @@
 <body class="conversion-tool">
   <a class="hub-nav" href="../../">← ToolsHub</a>
   <h1>画像フォルダ → PDF / 圧縮</h1>
-  <p class="subtitle">画像を自然順にまとめてPDF化。OCRで文字を検索できるPDFや、JPEG圧縮ZIPも作れます（Google Cloud Vision を選んだとき以外、ファイルは端末内で処理）。</p>
+  <p class="subtitle">画像を自然順にまとめてPDF化。画質を変えずに容量も小さくします。OCRで文字を検索できるPDFや、JPEG圧縮ZIPも作れます（Google Cloud Vision を選んだとき以外、ファイルは端末内で処理）。</p>
 
   <div id="drop-zone" role="button" tabindex="0" aria-label="画像フォルダを選択">
     <span class="icon">🗂️</span>
@@ -394,7 +394,7 @@
     const SUPPORTED_EXT = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'];
     const PX_TO_PT = 72 / 96;        // 96dpi のピクセルを PDF のポイント(1/72inch)へ換算
     const MAX_PAGE_PT = 14400;       // Acrobat等のページ寸法上限（200インチ）
-    const PDF_JPEG_QUALITY = 0.95;   // 回転情報つきJPEGなどをPDF用に再エンコードするときの品質
+    const PDF_JPEG_QUALITY = 0.95;   // ブラウザでしか読めない特殊なJPEGをPDF用に再エンコードするときの品質
     const ZIP_JPEG_QUALITY = 0.88;   // ZIP圧縮でJPEGを再エンコードするときの品質
     const TESSERACT_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
     const TESSERACT_SRI = 'sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F';
@@ -406,7 +406,7 @@
       horizontal: { lang: 'jpn', psm: '3', label: '横書き' },
       vertical: { lang: 'jpn_vert', psm: '5', label: '縦書き' }
     };
-    const OCR_MAX_WORKERS = 4;         // 並列で動かす認識エンジンの上限（1エンジンで数十〜百MB使う）
+    const MAX_WORKERS = 4;             // 並列で動かす認識エンジン・圧縮処理の上限（1つで数十〜百MB使う）
     const OCR_MAX_SIDE = 2500;         // 認識用画像の長辺の上限（px）。これ以上大きくしても精度は上がらず遅くなる
     const OCR_RETRY_CONFIDENCE = 60;   // 向きを自動判定したとき、確信度がこれ未満なら逆向きでも読んで比べる
     const SAUVOLA_K = 0.2;             // 局所二値化の感度
@@ -725,44 +725,37 @@
 
     // ── PDF生成 ───────────────────────────────────────────
     // jsPDFは文書全体を1本の文字列に組み立てるため、合計数百MBの画像では
-    // ブラウザの文字列長上限を超えて失敗した。ここではPDFをBlobの部品列として
-    // 組み立て、JPEGは元のFileをそのまま部品にする（画像データをメモリに展開しない）。
+    // ブラウザの文字列長上限を超えて失敗した。ここではPDFをBlobの部品列として組み立てる。
+    // 画像は画質を変えずに小さくしてから埋め込む（prepareImage）。
     // OCR ON のときは、同じページに透明な文字を重ね、認識結果をMarkdownでも保存する。
     async function generatePdf() {
       const ocr = ocrCheckbox.checked ? await startOcrEngine() : null;
+      const shrinkPool = createShrinkPool(workerCount());
       try {
         const writer = new PdfWriter(ocr && await glyphlessFont());
         const pages = [];   // Markdown 用の認識結果
         const total = imageFiles.length;
+        let recognized = 0;
 
-        // OCR は数ページ先まで並列に走らせ、PDFへの書き込みはページ順に行う
-        const pending = [];
-        let started = 0, recognized = 0;
-        const startOcrUpTo = end => {
-          for (; started < Math.min(total, end); started++) {
-            const file = imageFiles[started];
-            const job = ocr.recognize(file).then(result => {
-              recognized++;
-              setProgress(recognized, total, `${ocr.label}で認識中 ${recognized} / ${total}：${file.name}（${OCR_MODES[result.direction].label}）`);
-              return result;
-            });
-            job.catch(() => {});   // 失敗は await 側で扱う（未処理エラーの警告を出さない）
-            pending[started] = job;
-          }
-        };
+        // OCR と画像の圧縮は数ページ先まで並列に走らせ、PDFへの書き込みはページ順に行う
+        const imageAt = lookahead(imageFiles, shrinkPool.size, file => prepareImage(file, shrinkPool));
+        const textAt = ocr && lookahead(imageFiles, ocr.concurrency + 1, async file => {
+          const result = await ocr.recognize(file);
+          recognized++;
+          setProgress(recognized, total, `${ocr.label}で認識中 ${recognized} / ${total}：${file.name}（${OCR_MODES[result.direction].label}）`);
+          return result;
+        });
 
         for (let i = 0; i < total; i++) {
           const file = imageFiles[i];
           let text = null;
           if (ocr) {
-            startOcrUpTo(i + ocr.concurrency + 1);
-            text = await pending[i];
-            pending[i] = null;
+            text = await textAt(i);
             pages.push({ name: displayName(file), paragraphs: text.paragraphs, note: text.note, direction: text.direction });
           } else {
             setProgress(i, total, `処理中 ${i + 1} / ${total}：${file.name}`);
           }
-          writer.addImagePage(await prepareImage(file), text);
+          writer.addImagePage(await imageAt(i), text);
         }
 
         setProgress(total, total, 'PDFを書き出し中…');
@@ -770,10 +763,27 @@
         const base = safeBaseName();
         downloadBlob(blob, base + '.pdf');
         if (ocr) downloadBlob(new Blob([toMarkdown(base, pages)], { type: 'text/markdown;charset=utf-8' }), base + '.md');
-        progressLabel.textContent = `完了！ダウンロードを開始します…（PDF ${formatSize(blob.size)}${ocr ? '＋認識結果 .md' : ''}）${ocr?.summary?.() || ''}`;
+        const originalSize = imageFiles.reduce((sum, file) => sum + file.size, 0);
+        progressLabel.textContent = `完了！ダウンロードを開始します…（元の画像 ${formatSize(originalSize)} → PDF ${formatSize(blob.size)}${ocr ? '＋認識結果 .md' : ''}）${ocr?.summary?.() || ''}`;
       } finally {
+        shrinkPool.terminate();
         await ocr?.terminate();
       }
+    }
+
+    // items を count 件まで先に並列で始めておき、結果を番号順に受け取る関数を返す
+    function lookahead(items, count, start) {
+      const pending = [];
+      let started = 0;
+      return async i => {
+        for (; started < Math.min(items.length, i + count); started++) {
+          pending[started] = start(items[started]);
+          pending[started].catch(() => {});   // 失敗は受け取る側で扱う（未処理エラーの警告を出さない）
+        }
+        const result = await pending[i];
+        pending[i] = null;
+        return result;
+      };
     }
 
     // ── 画像圧縮 → ZIPでまとめてダウンロード ─────────────────────
@@ -866,7 +876,7 @@
     // PDF に埋め込む画像と同じ向き・同じ座標系にしておかないと、透明テキストの位置がずれる
     async function visionUploadImage(file) {
       const jpeg = await readJpegInfo(file);
-      if (jpeg?.ok && file.size <= VISION_MAX_BYTES) {
+      if (jpeg?.ok && jpeg.image.orientation === 1 && file.size <= VISION_MAX_BYTES) {
         return { base64: await blobToBase64(file), width: jpeg.image.width, height: jpeg.image.height };
       }
       const original = await drawToCanvas(file, '#fff');
@@ -1144,17 +1154,17 @@
     }
 
     // 端末の性能に合わせた並列数（コア数−1、メモリが少なければ2まで）
-    function ocrConcurrency() {
+    function workerCount() {
       const cores = navigator.hardwareConcurrency || 2;
       const memoryGB = navigator.deviceMemory || 4;
-      return Math.max(1, Math.min(OCR_MAX_WORKERS, cores - 1, memoryGB >= 8 ? OCR_MAX_WORKERS : 2));
+      return Math.max(1, Math.min(MAX_WORKERS, cores - 1, memoryGB >= 8 ? MAX_WORKERS : 2));
     }
 
     // direction: 'auto' | 'horizontal' | 'vertical'
     async function startTesseractOcr(direction) {
       progressLabel.textContent = 'OCRエンジンを準備中…（初回は辞書データのダウンロードに時間がかかります）';
       const Tesseract = await loadTesseract();
-      const concurrency = ocrConcurrency();
+      const concurrency = workerCount();
       const pools = {};   // 向きごとの認識エンジン群。使う向きの分だけ作る
       const pool = mode => (pools[mode] ??= createOcrPool(Tesseract, mode, concurrency));
       // 自動判定でなければ、最初の画像を待たずにエンジンの準備を始める
@@ -1500,19 +1510,18 @@
         this.push('\nendstream\nendobj\n');
       }
 
+      imageObj(img, extra = '') {
+        const id = this.nextId++;
+        this.streamObj(id, `/Type /XObject /Subtype /Image /Width ${img.width} /Height ${img.height} /ColorSpace ${img.colorSpace} /BitsPerComponent ${img.bits} /Filter ${img.filter}${img.parms || ''}${img.decode || ''}${extra}`, img.data);
+        return id;
+      }
+
       // img: prepareImage() の結果。ocr: OCR の結果（無ければ画像だけのページ）
       addImagePage(img, ocr = null) {
-        const imgId = this.nextId++;
-        let smask = '';
-        if (img.alpha) {
-          const alphaId = this.nextId++;
-          this.streamObj(alphaId, `/Type /XObject /Subtype /Image /Width ${img.width} /Height ${img.height} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode`, img.alpha);
-          smask = ` /SMask ${alphaId} 0 R`;
-        }
-        this.streamObj(imgId, `/Type /XObject /Subtype /Image /Width ${img.width} /Height ${img.height} /ColorSpace ${img.colorSpace} /BitsPerComponent 8 /Filter ${img.filter}${img.decode || ''}${smask}`, img.data);
-
-        const { pw, ph } = pageSize(img.width, img.height);
-        let content = `q ${num(pw)} 0 0 ${num(ph)} 0 0 cm /Im0 Do Q`;
+        const imgId = this.imageObj(img, img.alpha ? ` /SMask ${this.imageObj(img.alpha)} 0 R` : '');
+        const turned = img.orientation >= 5;   // 90°回して表示する画像は縦横が入れ替わる
+        const { pw, ph } = turned ? pageSize(img.height, img.width) : pageSize(img.width, img.height);
+        let content = `q ${placeImage(img.orientation, pw, ph).map(num).join(' ')} cm /Im0 Do Q`;
         let fontRes = '';
         const lines = ocr ? ocr.paragraphs.flat() : [];
         if (lines.length && this.textFont) {
@@ -1560,6 +1569,19 @@
       const pw = width * PX_TO_PT, ph = height * PX_TO_PT;
       const scale = Math.min(1, MAX_PAGE_PT / Math.max(pw, ph));
       return { pw: pw * scale, ph: ph * scale };
+    }
+
+    // EXIF の回転情報（1〜8）どおりに見えるよう、画像をページに置く変換行列。画素は回さないので劣化しない
+    function placeImage(orientation = 1, pw, ph) {
+      return {
+        2: [-pw, 0, 0, ph, pw, 0],
+        3: [-pw, 0, 0, -ph, pw, ph],
+        4: [pw, 0, 0, -ph, 0, ph],
+        5: [0, -ph, -pw, 0, pw, ph],
+        6: [0, -ph, pw, 0, 0, ph],
+        7: [0, ph, pw, 0, 0, 0],
+        8: [0, ph, -pw, 0, pw, 0]
+      }[orientation] || [pw, 0, 0, ph, 0, 0];
     }
 
     function num(v) {
@@ -1691,13 +1713,30 @@
     }
 
     // ── 画像をPDF用データに変換 ─────────────────────────────────
-    // JPEG（回転情報なし・8bit）は元ファイルをそのまま DCTDecode で埋め込む。
-    // それ以外（PNG/GIF/WebP/BMP、回転情報つきJPEGなど）は canvas 経由で変換する。
-    async function prepareImage(file) {
+    // JPEG（8bit）は画素に戻さず、可逆に詰め直して DCTDecode で埋め込む。詰め直せなければ元ファイルのまま使う。
+    // それ以外（PNG/GIF/WebP/BMP、特殊なJPEG）は canvas 経由で変換する。
+    // 戻り値：{ width, height, colorSpace, bits, filter, data, parms?, decode?, orientation?, alpha? }
+    async function prepareImage(file, shrinkPool) {
       const info = await readJpegInfo(file);
-      if (info?.ok) return info.image;
-      // 回転情報つきJPEG・特殊なJPEGは正立させて高品質JPEGに再エンコード
-      return rasterize(file, Boolean(info));
+      if (info?.ok) {
+        const small = await shrinkPool.run({ jpeg: file }).catch(err => { console.warn(`${file.name}: ${err.message}`); return null; });
+        if (!small?.data) return info.image;
+        return { ...info.image, data: small.data, colorSpace: small.gray ? '/DeviceGray' : info.image.colorSpace };
+      }
+      // 特殊なJPEGは高品質JPEGに再エンコード
+      const canvas = await drawToCanvas(file, info ? '#fff' : null);
+      const { width, height } = canvas;
+      if (info) {
+        return { width, height, colorSpace: '/DeviceRGB', bits: 8, filter: '/DCTDecode', data: await canvasToJpeg(canvas, PDF_JPEG_QUALITY, file.name) };
+      }
+      const rgba = canvas.getContext('2d').getImageData(0, 0, width, height).data.buffer;
+      canvas.width = canvas.height = 0;
+      const { alpha, ...color } = await shrinkPool.run({ rgba, width, height }, [rgba]);
+      const flate = part => ({
+        width, height, colorSpace: part.colorSpace, bits: part.bits, filter: '/FlateDecode', data: part.data,
+        parms: part.predictor ? ` /DecodeParms << /Predictor 15 /Colors ${part.colors} /BitsPerComponent ${part.bits} /Columns ${width} >>` : ''
+      });
+      return { ...flate(color), alpha: alpha && flate(alpha) };
     }
 
     async function readBytes(file, start, length) {
@@ -1723,11 +1762,11 @@
           const s = await readBytes(file, pos + 4, 6);
           const precision = s[0], height = (s[1] << 8) | s[2], width = (s[3] << 8) | s[4], comps = s[5];
           const colorSpace = { 1: '/DeviceGray', 3: '/DeviceRGB', 4: '/DeviceCMYK' }[comps];
-          const ok = precision === 8 && width > 0 && height > 0 && colorSpace && orientation === 1;
+          const ok = precision === 8 && width > 0 && height > 0 && colorSpace;
           return {
             ok,
             image: ok && {
-              width, height, colorSpace, filter: '/DCTDecode', data: file,
+              width, height, colorSpace, bits: 8, filter: '/DCTDecode', data: file, orientation,
               // AdobeのCMYK JPEGは値が反転して保存されている
               decode: comps === 4 && adobe ? ' /Decode [1 0 1 0 1 0 1 0]' : ''
             }
@@ -1754,31 +1793,633 @@
       return 0;
     }
 
-    // canvas で描画して変換する。asJpeg=true なら高品質JPEG、false なら可逆（Flate）でアルファも保持
-    async function rasterize(file, asJpeg) {
-      const canvas = await drawToCanvas(file, asJpeg ? '#fff' : null);
-      const { width, height } = canvas;
-      if (asJpeg) {
-        return { width, height, colorSpace: '/DeviceRGB', filter: '/DCTDecode', data: await canvasToJpeg(canvas, PDF_JPEG_QUALITY, file.name) };
+    // 圧縮用 Worker の群。run() は空いている Worker に1件ずつ渡す
+    function createShrinkPool(size) {
+      const url = URL.createObjectURL(new Blob([`(${shrinkWorker})()`], { type: 'text/javascript' }));
+      const workers = Array.from({ length: size }, () => new Worker(url));
+      const idle = [...workers];
+      const queue = [];
+      const next = () => {
+        if (!idle.length || !queue.length) return;
+        const worker = idle.pop();
+        const { job, transfer, resolve, reject } = queue.shift();
+        const finish = settle => { idle.push(worker); settle(); next(); };
+        worker.onmessage = ({ data }) => finish(() => data.error ? reject(new Error(data.error)) : resolve(data.result));
+        worker.onerror = e => finish(() => reject(new Error(e.message || '圧縮処理を実行できません')));
+        worker.postMessage(job, transfer);
+      };
+      return {
+        size,
+        run: (job, transfer = []) => new Promise((resolve, reject) => { queue.push({ job, transfer, resolve, reject }); next(); }),
+        terminate() { workers.forEach(w => w.terminate()); URL.revokeObjectURL(url); }
+      };
+    }
+
+    // ── 画質を変えずに小さくする（Web Worker で実行） ─────────────────────
+    // JPEG：画素に戻さず、量子化済みのDCT係数を取り出してハフマン符号だけを最適化し直す（jpegtran と同じ考え方）。
+    //       係数が全く同じなので、表示される画素も同じ。書き出した結果をもう一度読み、係数の一致を確かめてから使う。
+    // 画素（PNGなど）：白黒・グレー・少ない色数なら1画素のビット数を減らし、行ごとの予測フィルタをかけて可逆圧縮する。
+    // この関数は文字列にして Worker へ渡すので、外側の変数や関数は参照できない。
+    function shrinkWorker() {
+      self.onmessage = async ({ data: job }) => {
+        try {
+          const result = job.jpeg ? await shrinkJpeg(job.jpeg) : await packPixels(job);
+          self.postMessage({ result });
+        } catch (err) {
+          self.postMessage({ error: err?.message || String(err) });
+        }
+      };
+
+      // 小さくならなければ data: null を返す
+      async function shrinkJpeg(file) {
+        const source = decodeJpeg(new Uint8Array(await file.arrayBuffer()));
+        const target = withoutEmptyChroma(source);
+        const bytes = encodeJpeg(target);
+        if (!sameCoefficients(target, decodeJpeg(bytes))) throw new Error('詰め直したJPEGの係数が一致しません');
+        const gray = target.comps.length < source.comps.length;
+        return { data: bytes.length < file.size ? new Blob([bytes]) : null, gray };
       }
 
-      const px = canvas.getContext('2d').getImageData(0, 0, width, height).data;
-      const n = width * height;
-      const rgb = new Uint8Array(n * 3);
-      const alpha = new Uint8Array(n);
-      let hasAlpha = false;
-      for (let i = 0; i < n; i++) {
-        rgb[i * 3] = px[i * 4];
-        rgb[i * 3 + 1] = px[i * 4 + 1];
-        rgb[i * 3 + 2] = px[i * 4 + 2];
-        alpha[i] = px[i * 4 + 3];
-        if (alpha[i] !== 255) hasAlpha = true;
+      // カラー形式で保存された白黒画像：色差の係数がすべて0なら、輝度だけにしても画素は変わらない
+      function withoutEmptyChroma(jpeg) {
+        const [y, ...chroma] = jpeg.comps;
+        const ycc = jpeg.comps.length === 3 &&
+          (jpeg.adobe ? jpeg.adobe[11] === 1 : jpeg.jfif || jpeg.comps.every((c, i) => c.id === i + 1));
+        const fullSize = y.h === jpeg.maxH && y.v === jpeg.maxV;
+        if (!ycc || !fullSize || chroma.some(c => c.coefs.some(v => v !== 0))) return jpeg;
+        return { ...jpeg, adobe: null, comps: [{ ...y, h: 1, v: 1 }], maxH: 1, maxV: 1, mcusX: y.blocksX, mcusY: y.blocksY };
       }
-      return {
-        width, height, colorSpace: '/DeviceRGB', filter: '/FlateDecode',
-        data: await deflate(rgb),
-        alpha: hasAlpha ? await deflate(alpha) : null
-      };
+
+      // 画面に出るブロックだけを比べる（端の余白ブロックは表示されない）
+      function sameCoefficients(a, b) {
+        return a.width === b.width && a.height === b.height && a.comps.length === b.comps.length && a.comps.every((c, i) => {
+          const d = b.comps[i];
+          if (c.id !== d.id || c.h !== d.h || c.v !== d.v || a.qt[c.tq].some((q, k) => q !== b.qt[d.tq][k])) return false;
+          for (let y = 0; y < c.blocksY; y++) {
+            const rowC = y * c.stride * 64, rowD = y * d.stride * 64;
+            for (let k = 0; k < c.blocksX * 64; k++) if (c.coefs[rowC + k] !== d.coefs[rowD + k]) return false;
+          }
+          return true;
+        });
+      }
+
+      // スキャン内のブロックを符号化の順に訪れる。複数成分なら MCU 単位、1成分なら画面に出るブロックだけ
+      function eachBlock(jpeg, comps, visit, beforeMcu = null) {
+        const single = comps.length === 1;
+        const cols = single ? comps[0].blocksX : jpeg.mcusX;
+        const rows = single ? comps[0].blocksY : jpeg.mcusY;
+        for (let my = 0, n = 0; my < rows; my++) {
+          for (let mx = 0; mx < cols; mx++, n++) {
+            beforeMcu?.(n);
+            if (single) { visit(comps[0], (my * comps[0].stride + mx) * 64, 0); continue; }
+            for (let i = 0; i < comps.length; i++) {
+              const c = comps[i];
+              for (let v = 0; v < c.v; v++) {
+                for (let h = 0; h < c.h; h++) visit(c, ((my * c.v + v) * c.stride + mx * c.h + h) * 64, i);
+              }
+            }
+          }
+        }
+      }
+
+      // ── JPEG の読み取り（ハフマン符号のベースライン／プログレッシブ、8bit） ──
+      // 係数はファイル上の順（ジグザグ順）のまま持つ。壊れている・対応外なら例外を投げ、呼び出し側が元のファイルを使う
+      function decodeJpeg(b) {
+        const jpeg = { width: 0, height: 0, comps: null, maxH: 1, maxV: 1, mcusX: 0, mcusY: 0, qt: [], jfif: null, adobe: null };
+        const tables = [[], []];   // [DC, AC][番号]
+        let pos = 2, restart = 0, progressive = false, scans = 0;
+        const u16 = p => (b[p] << 8) | b[p + 1];
+        const fail = why => { throw new Error('JPEGを詰め直せません：' + why); };
+
+        while (pos < b.length) {
+          if (b[pos] !== 0xFF) fail('マーカーの位置が不正');
+          const marker = b[pos + 1];
+          if (marker === 0xFF) { pos++; continue; }
+          pos += 2;
+          if (marker === 0xD9) break;
+          if (marker === 0x01 || (marker >= 0xD0 && marker <= 0xD8)) continue;
+          const end = pos + u16(pos);
+          if (!(end <= b.length)) fail('途中で切れている');
+          let p = pos + 2;
+          if (marker === 0xDB) {
+            if (scans) fail('スキャン途中の量子化表');
+            while (p < end) {
+              const size = b[p] >> 4 ? 128 : 64;
+              jpeg.qt[b[p] & 15] = b.slice(p, p + 1 + size);
+              p += 1 + size;
+            }
+          } else if (marker === 0xC4) {
+            while (p < end) {
+              const counts = b.subarray(p + 1, p + 17);
+              const total = counts.reduce((s, n) => s + n, 0);
+              (tables[b[p] >> 4] || fail('ハフマン表の種類'))[b[p] & 15] = huffmanDecoder(counts, b.subarray(p + 17, p + 17 + total));
+              p += 17 + total;
+            }
+          } else if (marker >= 0xC0 && marker <= 0xC2) {
+            if (jpeg.comps) fail('フレームが複数');
+            progressive = marker === 0xC2;
+            readFrame(p);
+          } else if (marker >= 0xC3 && marker <= 0xCF) {
+            fail('対応していない符号化方式');
+          } else if (marker === 0xDD) {
+            restart = u16(p);
+          } else if (marker === 0xE0 && ascii(p, 5) === 'JFIF\0') {
+            jpeg.jfif = b.slice(p, p + 12);
+          } else if (marker === 0xEE && ascii(p, 5) === 'Adobe') {
+            jpeg.adobe = b.slice(p, p + 12);
+          } else if (marker === 0xDA) {
+            if (!jpeg.comps) fail('フレーム情報がない');
+            const n = b[p++], comps = [];
+            for (let i = 0; i < n; i++, p += 2) {
+              const c = jpeg.comps.find(c => c.id === b[p]) || fail('成分が不明');
+              c.dc = tables[0][b[p + 1] >> 4];
+              c.ac = tables[1][b[p + 1] & 15];
+              comps.push(c);
+            }
+            const [ss, se, a] = progressive ? [b[p], b[p + 1], b[p + 2]] : [0, 63, 0];
+            pos = end;
+            readScan(comps, ss, se, a >> 4, a & 15);
+            scans++;
+            continue;
+          }
+          pos = end;
+        }
+        if (!scans) fail('画像データがない');
+        return jpeg;
+
+        function ascii(p, n) { return String.fromCharCode(...b.subarray(p, p + n)); }
+
+        function readFrame(p) {
+          if (b[p] !== 8) fail('8bit以外');
+          jpeg.height = u16(p + 1);
+          jpeg.width = u16(p + 3);
+          if (!jpeg.width || !jpeg.height) fail('寸法が不明');
+          jpeg.comps = Array.from({ length: b[p + 5] }, (_, i) => {
+            const q = p + 6 + i * 3;
+            return { id: b[q], h: b[q + 1] >> 4, v: b[q + 1] & 15, tq: b[q + 2], pred: 0 };
+          });
+          // 1成分だけの画像では間引きの指定に意味がない
+          if (jpeg.comps.length === 1) jpeg.comps[0].h = jpeg.comps[0].v = 1;
+          jpeg.maxH = Math.max(...jpeg.comps.map(c => c.h));
+          jpeg.maxV = Math.max(...jpeg.comps.map(c => c.v));
+          jpeg.mcusX = Math.ceil(jpeg.width / (8 * jpeg.maxH));
+          jpeg.mcusY = Math.ceil(jpeg.height / (8 * jpeg.maxV));
+          for (const c of jpeg.comps) {
+            if (!c.h || !c.v || !jpeg.qt) fail('成分の指定が不正');
+            c.blocksX = Math.ceil(Math.ceil(jpeg.width * c.h / jpeg.maxH) / 8);
+            c.blocksY = Math.ceil(Math.ceil(jpeg.height * c.v / jpeg.maxV) / 8);
+            c.stride = jpeg.mcusX * c.h;
+            c.coefs = new Int16Array(c.stride * jpeg.mcusY * c.v * 64);
+          }
+        }
+
+        function readScan(comps, ss, se, ah, al) {
+          let buf = 0, cnt = 0, padding = 0, eobrun = 0;
+
+          // 32bit の窓に補充する。マーカーに達したら0で埋め、使ったかどうかを後で確かめる
+          function fill() {
+            while (cnt <= 24) {
+              let v = 0;
+              if (pos < b.length && (b[pos] !== 0xFF || b[pos + 1] === 0)) {
+                v = b[pos];
+                pos += v === 0xFF ? 2 : 1;
+              } else padding += 8;
+              buf = (buf << 8) | v;
+              cnt += 8;
+            }
+          }
+          function bits(n) {
+            if (cnt < n) fill();
+            cnt -= n;
+            return (buf >>> cnt) & ((1 << n) - 1);
+          }
+          function signed(n) {
+            const v = bits(n);
+            return v < (1 << (n - 1)) ? v - (1 << n) + 1 : v;
+          }
+          function symbol(t) {
+            if (cnt < 16) fill();
+            const e = t.fast[(buf >>> (cnt - 9)) & 511];
+            if (e) { cnt -= e >> 8; return e & 255; }
+            for (let len = 10; len <= 16; len++) {
+              const code = (buf >>> (cnt - len)) & ((1 << len) - 1);
+              if (code <= t.maxCode[len]) { cnt -= len; return t.symbols[code + t.delta[len]]; }
+            }
+            fail('ハフマン符号が不正');
+          }
+          function endSegment() {
+            if (padding > cnt) fail('画像データが途中で切れている');
+            buf = cnt = padding = eobrun = 0;
+            for (const c of comps) c.pred = 0;
+            while (pos < b.length && (b[pos] !== 0xFF || b[pos + 1] === 0 || b[pos + 1] === 0xFF)) pos++;
+          }
+
+          const sequential = (c, o) => {
+            const q = c.coefs, t = symbol(c.dc);
+            if (t) c.pred += signed(t);
+            q[o] = c.pred;
+            for (let k = 1; k < 64; k++) {
+              const rs = symbol(c.ac), s = rs & 15, r = rs >> 4;
+              if (!s) { if (r < 15) break; k += 15; continue; }
+              k += r;
+              if (k > 63) fail('係数が多すぎる');
+              q[o + k] = signed(s);
+            }
+          };
+          const dcFirst = (c, o) => {
+            const t = symbol(c.dc);
+            if (t) c.pred += signed(t);
+            c.coefs[o] = c.pred << al;
+          };
+          const dcRefine = (c, o) => { if (bits(1)) c.coefs[o] |= 1 << al; };
+          const acFirst = (c, o) => {
+            if (eobrun) { eobrun--; return; }
+            for (let k = ss; k <= se; k++) {
+              const rs = symbol(c.ac), s = rs & 15, r = rs >> 4;
+              if (!s) {
+                if (r < 15) { eobrun = (1 << r) - 1 + (r ? bits(r) : 0); break; }
+                k += 15;
+                continue;
+              }
+              k += r;
+              if (k > se) fail('係数が多すぎる');
+              c.coefs[o + k] = signed(s) << al;
+            }
+          };
+          const acRefine = (c, o) => {
+            const q = c.coefs, plus = 1 << al, minus = -1 << al;
+            const correct = i => { if (bits(1) && !(q[i] & plus)) q[i] += q[i] > 0 ? plus : minus; };
+            let k = ss;
+            if (!eobrun) {
+              for (; k <= se; k++) {
+                const rs = symbol(c.ac), s = rs & 15;
+                let r = rs >> 4, value = 0;
+                if (s) value = bits(1) ? plus : minus;
+                else if (r < 15) { eobrun = (1 << r) + (r ? bits(r) : 0); break; }
+                for (; k <= se; k++) {
+                  if (q[o + k]) correct(o + k);
+                  else if (--r < 0) break;
+                }
+                if (value) {
+                  if (k > se) fail('係数が多すぎる');
+                  q[o + k] = value;
+                }
+              }
+            }
+            if (eobrun) {
+              for (; k <= se; k++) if (q[o + k]) correct(o + k);
+              eobrun--;
+            }
+          };
+
+          for (const c of comps) c.pred = 0;
+          const visit = !progressive ? sequential : ss === 0 ? (ah ? dcRefine : dcFirst) : (ah ? acRefine : acFirst);
+          eachBlock(jpeg, comps, visit, restart ? n => {
+            if (!n || n % restart) return;
+            endSegment();
+            if (!(b[pos + 1] >= 0xD0 && b[pos + 1] <= 0xD7)) fail('リスタートマーカーがない');
+            pos += 2;
+          } : null);
+          endSegment();
+        }
+      }
+
+      // 9bit までは表引き、それより長い符号は長さごとの最大値と比べる
+      function huffmanDecoder(counts, symbols) {
+        const t = { fast: new Uint16Array(512), maxCode: new Int32Array(17).fill(-1), delta: new Int32Array(17), symbols };
+        for (let len = 1, code = 0, k = 0; len <= 16; len++, code <<= 1) {
+          t.delta[len] = k - code;
+          for (let i = 0; i < counts[len - 1]; i++, code++, k++) {
+            if (len <= 9) t.fast.fill((len << 8) | symbols[k], code << (9 - len), (code + 1) << (9 - len));
+            t.maxCode[len] = code;
+          }
+        }
+        return t;
+      }
+
+      // ── JPEG の書き出し（プログレッシブ、スキャンごとに最適なハフマン表） ──
+      function encodeJpeg(jpeg) {
+        const { comps } = jpeg;
+        let out = new Uint8Array(1 << 20), size = 0;
+        const reserve = n => {
+          if (size + n <= out.length) return;
+          const bigger = new Uint8Array(Math.max(out.length * 2, size + n));
+          bigger.set(out.subarray(0, size));
+          out = bigger;
+        };
+        const bytes = (...v) => { reserve(v.length); for (const x of v) out[size++] = x; };
+        const segment = (marker, v) => bytes(0xFF, marker, (v.length + 2) >> 8, (v.length + 2) & 255, ...v);
+
+        // 符号化する記号の列。1要素 = 付加ビット(0-15) | ビット数(16-20) | 記号(21-28) | 表の番号(29) | 記号あり(31)
+        let tokens = new Uint32Array(1 << 20), used = 0;
+        let freq;
+        const put = (value, n) => {
+          if (used === tokens.length) { const t = new Uint32Array(used * 2); t.set(tokens); tokens = t; }
+          tokens[used++] = value | (n << 16);
+        };
+        const emit = (table, sym, value = 0, n = 0) => {
+          freq[table][sym]++;
+          put(value | (sym << 21) | (table << 29) | (1 << 31), n);
+        };
+        // 0/1 の並びを、16個ずつ1要素に詰めて書く
+        const putFlags = (flags, count) => {
+          for (let i = 0; i < count;) {
+            let v = 0, n = 0;
+            for (; n < 16 && i < count; n++) v = (v << 1) | flags[i++];
+            put(v, n);
+          }
+        };
+
+        bytes(0xFF, 0xD8);
+        if (jpeg.jfif) segment(0xE0, [...jpeg.jfif, 0, 0]);   // 埋め込みサムネイルは無しにする
+        if (jpeg.adobe) segment(0xEE, jpeg.adobe);
+        for (const tq of new Set(comps.map(c => c.tq))) segment(0xDB, jpeg.qt[tq]);
+        segment(0xC2, [8, jpeg.height >> 8, jpeg.height & 255, jpeg.width >> 8, jpeg.width & 255, comps.length,
+          ...comps.flatMap(c => [c.id, (c.h << 4) | c.v, c.tq])]);
+        for (const [which, ...band] of scanScript(comps)) writeScan(which, ...band);
+        bytes(0xFF, 0xD9);
+        return out.slice(0, size);
+
+        function writeScan(scan, ss, se, ah, al) {
+          used = 0;
+          freq = [new Int32Array(257), new Int32Array(257)];
+          if (ss === 0) dcFirst(scan);
+          else (ah ? acRefine : acFirst)(scan[0], ss, se, al);
+
+          const codes = freq.map((f, i) => {
+            if (!f.some(n => n)) return null;
+            const table = optimalHuffman(f);
+            segment(0xC4, [((ss ? 1 : 0) << 4) | i, ...table.counts, ...table.symbols]);
+            return table;
+          });
+          segment(0xDA, [scan.length, ...scan.flatMap((c, i) => [c.id, ss ? 0 : (i ? 1 : 0) << 4]), ss, se, (ah << 4) | al]);
+
+          let acc = 0, nbits = 0;
+          const write = (v, n) => {
+            acc = (acc << n) | v;
+            nbits += n;
+            while (nbits >= 8) {
+              nbits -= 8;
+              const x = (acc >>> nbits) & 255;
+              out[size++] = x;
+              if (x === 255) out[size++] = 0;
+            }
+          };
+          for (let i = 0; i < used; i++) {
+            if (!(i & 4095)) reserve(4096 * 8 + 8);   // 1要素は最大32bit、0xFF の後の0を含めても8バイト
+            const t = tokens[i];
+            if (t >>> 31) {
+              const table = codes[(t >>> 29) & 1], sym = (t >>> 21) & 255;
+              write(table.code[sym], table.length[sym]);
+            }
+            const n = (t >>> 16) & 31;
+            if (n) write(t & 0xFFFF, n);
+          }
+          if (nbits) write((1 << (8 - nbits)) - 1, 8 - nbits);
+        }
+
+        function dcFirst(scan) {
+          const pred = scan.map(() => 0);
+          eachBlock(jpeg, scan, (c, o, i) => {
+            const d = c.coefs[o] - pred[i];
+            pred[i] = c.coefs[o];
+            const n = bitLength(d);
+            emit(i ? 1 : 0, n, (d < 0 ? d - 1 : d) & ((1 << n) - 1), n);
+          });
+        }
+
+        function acFirst(comp, ss, se, al) {
+          const eob = eobRun();
+          eachBlock(jpeg, [comp], (c, o) => {
+            const q = c.coefs;
+            let r = 0;
+            for (let k = ss; k <= se; k++) {
+              const v = q[o + k], abs = (v < 0 ? -v : v) >> al;
+              if (!abs) { r++; continue; }
+              eob.flush();
+              for (; r > 15; r -= 16) emit(0, 0xF0);
+              const n = bitLength(abs);
+              emit(0, (r << 4) | n, v < 0 ? ~abs & ((1 << n) - 1) : abs, n);
+              r = 0;
+            }
+            if (r) eob.add();
+          });
+          eob.flush();
+        }
+
+        // すでに0でない係数には訂正ビットを、新しく0でなくなる係数には記号と符号を書く
+        function acRefine(comp, ss, se, al) {
+          const eob = eobRun();
+          const abs = new Int32Array(64), fixes = new Uint8Array(64);
+          let count = 0;   // fixes に溜めた訂正ビットの数
+          const flushFixes = () => { putFlags(fixes, count); count = 0; };
+          eachBlock(jpeg, [comp], (c, o) => {
+            const q = c.coefs;
+            let last = 0, r = 0;
+            for (let k = ss; k <= se; k++) {
+              const v = q[o + k];
+              abs[k] = (v < 0 ? -v : v) >> al;
+              if (abs[k] === 1) last = k;
+            }
+            for (let k = ss; k <= se; k++) {
+              if (!abs[k]) { r++; continue; }
+              for (; r > 15 && k <= last; r -= 16) { eob.flush(); emit(0, 0xF0); flushFixes(); }
+              if (abs[k] > 1) { fixes[count++] = abs[k] & 1; continue; }
+              eob.flush();
+              emit(0, (r << 4) | 1, q[o + k] < 0 ? 0 : 1, 1);
+              flushFixes();
+              r = 0;
+            }
+            if (r || count) eob.add(fixes, count);
+            count = 0;
+          });
+          eob.flush();
+        }
+
+        // 「このブロックの残りは0」の連続をまとめる。訂正ビットは連続の記号の後にまとめて書く
+        function eobRun() {
+          const fixes = new Uint8Array(1024);
+          let run = 0, count = 0;
+          const flush = () => {
+            if (!run) return;
+            const n = bitLength(run) - 1;
+            emit(0, n << 4, run & ((1 << n) - 1), n);
+            putFlags(fixes, count);
+            run = count = 0;
+          };
+          const add = (more, n = 0) => {
+            run++;
+            for (let i = 0; i < n; i++) fixes[count++] = more[i];
+            if (run === 0x7FFF || count > 900) flush();   // 1ブロックで増えるのは最大63個
+          };
+          return { flush, add };
+        }
+      }
+
+      function bitLength(v) { return 32 - Math.clz32(v < 0 ? -v : v); }
+
+      // スキャンの分け方：[成分, 開始, 終了, 前回の下位ビット, 今回の下位ビット]。
+      // 低周波・高周波・最下位ビットに分けると、それぞれに合うハフマン表を使える（実物の漫画・写真120枚で7通りを比べて決めた）
+      function scanScript(comps) {
+        return [
+          [comps, 0, 0, 0, 0],
+          ...comps.flatMap(c => [[[c], 1, 8, 0, 1], [[c], 9, 63, 0, 1], [[c], 1, 63, 1, 0]])
+        ];
+      }
+
+      // 出現回数から符号長を決める（JPEG規格 附属書K.2 の手順）。すべて1の符号は使えないので、番兵の記号256に割り当てる
+      function optimalHuffman(freq) {
+        freq[256] = 1;
+        const size = new Int32Array(257), next = new Int32Array(257).fill(-1), counts = new Int32Array(258);
+        for (;;) {
+          let a = -1, b = -1;
+          for (let i = 0; i <= 256; i++) {
+            if (!freq[i]) continue;
+            if (a < 0 || freq[i] <= freq[a]) { b = a; a = i; } else if (b < 0 || freq[i] <= freq[b]) b = i;
+          }
+          if (b < 0) break;
+          freq[a] += freq[b];
+          freq[b] = 0;
+          for (;; a = next[a]) { size[a]++; if (next[a] < 0) break; }
+          next[a] = b;
+          for (let i = b; i >= 0; i = next[i]) size[i]++;
+        }
+        for (const s of size) if (s) counts[s]++;
+        for (let i = 257; i > 16; i--) {
+          while (counts[i]) {
+            let j = i - 2;
+            while (!counts[j]) j--;
+            counts[i] -= 2;
+            counts[i - 1]++;
+            counts[j + 1] += 2;
+            counts[j]--;
+          }
+        }
+        let longest = 16;
+        while (!counts[longest]) longest--;
+        counts[longest]--;
+
+        const symbols = Array.from({ length: 256 }, (_, i) => i).filter(i => size[i]).sort((x, y) => size[x] - size[y] || x - y);
+        const table = { counts: Array.from(counts.subarray(1, 17)), symbols, code: new Uint16Array(256), length: new Uint8Array(256) };
+        for (let len = 1, code = 0, k = 0; len <= 16; len++, code <<= 1) {
+          for (let i = 0; i < counts[len]; i++, k++, code++) {
+            table.code[symbols[k]] = code;
+            table.length[symbols[k]] = len;
+          }
+        }
+        return table;
+      }
+
+      // ── 画素の可逆圧縮 ──────────────────────────────────────
+      // 戻り値：{ colorSpace, bits, colors, predictor, data } と、透明部分があれば alpha（同じ形）
+      async function packPixels({ rgba, width, height }) {
+        const px = new Uint8Array(rgba), n = width * height;
+        const alpha = new Uint8Array(n);
+        let gray = true, opaque = true, last = -1, index = 0;
+        let palette = new Map();   // 色 → 番号。257色目が出たら使わない
+        const indices = new Uint8Array(n);
+        for (let i = 0, p = 0; i < n; i++, p += 4) {
+          const color = (px[p] << 16) | (px[p + 1] << 8) | px[p + 2];
+          alpha[i] = px[p + 3];
+          if (alpha[i] !== 255) opaque = false;
+          if (color !== last) {
+            last = color;
+            if (px[p] !== px[p + 1] || px[p] !== px[p + 2]) gray = false;
+            if (palette) {
+              index = palette.get(color) ?? palette.size;
+              if (index === palette.size) palette.set(color, index);
+              if (palette.size > 256) palette = null;
+            }
+          }
+          indices[i] = index;
+        }
+
+        const image = await packColors();
+        if (!opaque) image.alpha = await packGray(alpha, new Set(alpha));
+        return image;
+
+        async function packColors() {
+          if (gray) {
+            const levels = new Uint8Array(n);
+            for (let i = 0; i < n; i++) levels[i] = px[i * 4];
+            const used = new Set(Array.from(palette.keys(), c => c & 255));
+            if (grayBits(used) <= bitsFor(used.size)) return packGray(levels, used);
+          }
+          if (palette) {
+            const bits = bitsFor(palette.size);
+            const hex = Array.from(palette.keys(), c => c.toString(16).padStart(6, '0')).join('');
+            return pack(indices, 1, bits, `[/Indexed /DeviceRGB ${palette.size - 1} <${hex}>]`);
+          }
+          const rgb = new Uint8Array(n * 3);
+          for (let i = 0, p = 0; i < n * 3; i += 3, p += 4) {
+            rgb[i] = px[p];
+            rgb[i + 1] = px[p + 1];
+            rgb[i + 2] = px[p + 2];
+          }
+          return pack(rgb, 3, 8, '/DeviceRGB');
+        }
+
+        function bitsFor(count) { return count <= 2 ? 1 : count <= 4 ? 2 : count <= 16 ? 4 : 8; }
+        // その明るさを誤差なく表せる最小のビット数
+        function grayBits(used) { return [1, 2, 4].find(bits => [...used].every(v => v % (255 / ((1 << bits) - 1)) === 0)) || 8; }
+        function packGray(levels, used) {
+          const bits = grayBits(used), step = 255 / ((1 << bits) - 1);
+          return pack(bits < 8 ? levels.map(v => v / step) : levels, 1, bits, '/DeviceGray');
+        }
+
+        // 1画素8bitの画像は、予測フィルタの有無を両方試して小さい方を採る
+        async function pack(samples, colors, bits, colorSpace) {
+          const image = { colorSpace, bits, colors, predictor: false, data: await deflate(bits < 8 ? packBits(samples, bits) : samples) };
+          if (bits === 8) {
+            const filtered = await deflate(filterRows(samples, colors));
+            if (filtered.size < image.data.size) { image.data = filtered; image.predictor = true; }
+          }
+          return image;
+        }
+
+        function packBits(samples, bits) {
+          const stride = Math.ceil(width * bits / 8), out = new Uint8Array(stride * height);
+          for (let y = 0, i = 0; y < height; y++) {
+            for (let x = 0; x < width; x++, i++) {
+              const at = x * bits;
+              out[y * stride + (at >> 3)] |= samples[i] << (8 - bits - (at & 7));
+            }
+          }
+          return out;
+        }
+
+        // PNG の行フィルタ（なし・左・上・平均・Paeth）。差の絶対値の合計が最も小さいものを行ごとに選ぶ
+        function filterRows(samples, bpp) {
+          const stride = width * bpp, out = new Uint8Array((stride + 1) * height);
+          const rows = Array.from({ length: 5 }, () => new Uint8Array(stride));
+          for (let y = 0; y < height; y++) {
+            const row = y * stride, sums = [0, 0, 0, 0, 0];
+            for (let x = 0; x < stride; x++) {
+              const v = samples[row + x];
+              const a = x >= bpp ? samples[row + x - bpp] : 0;
+              const b = y ? samples[row + x - stride] : 0;
+              const c = x >= bpp && y ? samples[row + x - stride - bpp] : 0;
+              const pa = Math.abs(b - c), pb = Math.abs(a - c), pc = Math.abs(a + b - 2 * c);
+              const predicted = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+              const d1 = (v - a) & 255, d2 = (v - b) & 255, d3 = (v - ((a + b) >> 1)) & 255, d4 = (v - predicted) & 255;
+              rows[0][x] = v; rows[1][x] = d1; rows[2][x] = d2; rows[3][x] = d3; rows[4][x] = d4;
+              sums[0] += v < 128 ? v : 256 - v;
+              sums[1] += d1 < 128 ? d1 : 256 - d1;
+              sums[2] += d2 < 128 ? d2 : 256 - d2;
+              sums[3] += d3 < 128 ? d3 : 256 - d3;
+              sums[4] += d4 < 128 ? d4 : 256 - d4;
+            }
+            const best = sums.indexOf(Math.min(...sums));
+            out[y * (stride + 1)] = best;
+            out.set(rows[best], y * (stride + 1) + 1);
+          }
+          return out;
+        }
+
+        function deflate(bytes) {
+          return new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate'))).blob();
+        }
+      }
     }
 
     // 画像を正立させて canvas に描く。background を指定すると透明部分をその色で塗る
