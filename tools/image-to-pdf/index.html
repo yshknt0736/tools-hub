@@ -2315,6 +2315,8 @@
       async function packPixels({ rgba, width, height }) {
         const px = new Uint8Array(rgba), n = width * height;
         const alpha = new Uint8Array(n);
+        // 画面を取り込んだ白黒ページは、丸め誤差で RGB が1段階（1/255）だけずれる。見分けられない差なので白黒とみなす
+        const GRAY_TOLERANCE = 1;
         let gray = true, opaque = true, last = -1, index = 0;
         let palette = new Map();   // 色 → 番号。257色目が出たら使わない
         const indices = new Uint8Array(n);
@@ -2324,7 +2326,7 @@
           if (alpha[i] !== 255) opaque = false;
           if (color !== last) {
             last = color;
-            if (px[p] !== px[p + 1] || px[p] !== px[p + 2]) gray = false;
+            if (Math.max(px[p], px[p + 1], px[p + 2]) - Math.min(px[p], px[p + 1], px[p + 2]) > GRAY_TOLERANCE) gray = false;
             if (palette) {
               index = palette.get(color) ?? palette.size;
               if (index === palette.size) palette.set(color, index);
@@ -2341,9 +2343,9 @@
         async function packColors() {
           if (gray) {
             const levels = new Uint8Array(n);
-            for (let i = 0; i < n; i++) levels[i] = px[i * 4];
-            const used = new Set(Array.from(palette.keys(), c => c & 255));
-            if (grayBits(used) <= bitsFor(used.size)) return packGray(levels, used);
+            for (let i = 0; i < n; i++) levels[i] = px[i * 4 + 1];   // 緑を代表にすると、赤・青との差は1以内
+            const used = new Set(levels);
+            if (!palette || grayBits(used) <= bitsFor(palette.size)) return packGray(levels, used);
           }
           if (palette) {
             const bits = bitsFor(palette.size);
