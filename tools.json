@@ -26,7 +26,7 @@
   {
     "icon": "📄",
     "title": "PDF → 画像",
-    "desc": "PDFを指定DPIで描画し、各ページをPNGで保存。データは端末内で処理。",
+    "desc": "PDFを元の画素数または指定DPIで画像にし、各ページをPNGで保存。データは端末内で処理。",
     "tags": ["PDF", "画像", "ブラウザ"],
     "url": "tools/pdf-to-image/",
     "cta": "開く →"

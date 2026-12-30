@@ -201,7 +201,7 @@
 <body class="conversion-tool">
   <a class="hub-nav" href="../../">← ToolsHub</a>
   <h1>📄 PDF → 画像</h1>
-  <p class="subtitle">PDFの各ページを指定解像度で描画し、PNGで保存します。元PDF自体に単一のDPIはありません。</p>
+  <p class="subtitle">PDFの各ページを画像にして、PNGで保存します。スキャンした本などは「元の画素数」を選ぶと、取り込んだときの大きさのまま出力できます。</p>
 
   <div id="drop-zone" role="button" tabindex="0" aria-label="PDFファイルを選択">
     <span class="icon">📄</span>
@@ -219,6 +219,7 @@
     <div class="dpi-row">
       <label for="output-dpi">出力解像度</label>
       <select id="output-dpi" aria-label="出力解像度">
+        <option value="native">元の画素数（スキャン・画像のPDF向け）</option>
         <option value="96">96 DPI（画面確認）</option>
         <option value="150" selected>150 DPI（標準）</option>
         <option value="200">200 DPI</option>
@@ -256,14 +257,98 @@
     let pdfDoc = null;
 
     const MAX_CANVAS_PIXELS = 20_000_000; // RGBA描画バッファ約80MB
+    const MAX_NATIVE_CANVAS_PIXELS = 100_000_000; // 「元の画素数」用。A3・600dpi（約70MP）まで縮めない
 
-    // 検出DPIで描画した場合の画素数が上限を超えるなら、上限内に収まるようDPIを下げる
+    // 指定DPIで描画した場合の画素数が上限を超えるなら、上限内に収まるようDPIを下げる
     function clampDpiToSafeCanvas(dpi, pageWidthPt, pageHeightPt) {
       const scale = dpi / 72;
       const pixels = (pageWidthPt * scale) * (pageHeightPt * scale);
       if (pixels <= MAX_CANVAS_PIXELS) return { dpi, clamped: false };
       const factor = Math.sqrt(MAX_CANVAS_PIXELS / pixels);
       return { dpi: Math.max(1, Math.floor(dpi * factor)), clamped: true };
+    }
+
+    // ── 元の画素数 ──
+    // PDFのページに画素数は無いので、貼られている画像の画素数と表示サイズから
+    // 「画像の1画素 = 出力の1画素」になる倍率を求める。
+    const NATIVE_FALLBACK_DPI = 300;   // 画像が主体でないページ（文字だけのページなど）
+    const MIN_IMAGE_COVERAGE = 0.5;    // 画像がページのこの割合以上を占めれば画像主体とみなす
+    const MIN_IMAGE_SCALE = 0.25;      // これより粗い画像は、背景の塗りに使う1×1画素などなので数えない
+
+    // ページに描かれる画像を { area, scaleX, scaleY } で列挙する。area の単位は pt²、scale は px/pt
+    function listPlacedImages({ fnArray, argsArray }, pageTransform) {
+      const { OPS, Util } = pdfjsLib;
+      const images = [];
+      const stack = [];
+      let m = pageTransform;
+      const place = (width, height) => {
+        const [a, b, c, d] = m;
+        const w = Math.hypot(a, b);
+        const h = Math.hypot(c, d);
+        const area = Math.abs(a * d - b * c);
+        if (!area) return;
+        let scaleX = width / w;
+        let scaleY = height / h;
+        const skewed = Math.min(Math.hypot(b, c), Math.hypot(a, d)) > 0.001 * Math.max(w, h);
+        if (skewed || Math.abs(scaleX / scaleY - 1) > 0.02) {
+          scaleX = scaleY = Math.max(scaleX, scaleY); // 斜め・縦横で密度が違う画像は、細かい方に揃えて縦横比を守る
+        } else if (Math.abs(b) > Math.abs(a)) {
+          [scaleX, scaleY] = [scaleY, scaleX];        // 90°回して置かれた画像
+        }
+        if (Math.min(scaleX, scaleY) >= MIN_IMAGE_SCALE) images.push({ area, scaleX, scaleY });
+      };
+      fnArray.forEach((fn, i) => {
+        const args = argsArray[i];
+        switch (fn) {
+          case OPS.save: stack.push(m); break;
+          case OPS.restore: if (stack.length) m = stack.pop(); break;
+          case OPS.transform: m = Util.transform(m, args); break;
+          case OPS.paintFormXObjectBegin:
+            stack.push(m);
+            if (args[0]) m = Util.transform(m, args[0]);
+            break;
+          case OPS.paintFormXObjectEnd: if (stack.length) m = stack.pop(); break;
+          case OPS.paintImageXObject: place(args[1], args[2]); break;
+          case OPS.paintInlineImageXObject:
+          case OPS.paintImageMaskXObject: place(args[0].width, args[0].height); break;
+        }
+      });
+      return images;
+    }
+
+    // 画像主体のページなら { scaleX, scaleY }、そうでなければ null
+    function findNativeScale(opList, page) {
+      const images = listPlacedImages(opList, page.transform);
+      const covered = images.reduce((sum, img) => sum + img.area, 0);
+      if (covered < page.width * page.height * MIN_IMAGE_COVERAGE) return null;
+      // 粗い背景と細かい文字を重ねたスキャンがあるので、主要な画像のうち最も細かいものに合わせる
+      const largest = Math.max(...images.map(img => img.area));
+      return images.filter(img => img.area >= largest / 2)
+        .reduce((best, img) => img.scaleX * img.scaleY > best.scaleX * best.scaleY ? img : best);
+    }
+
+    // 1ページの描画の大きさを決める。setting は 'native' かDPIの数値文字列
+    async function planRaster(page, setting) {
+      const base = page.getViewport({ scale: 1 });
+      const native = setting === 'native' ? findNativeScale(await page.getOperatorList(), base) : null;
+      if (native) {
+        const pixels = base.width * native.scaleX * base.height * native.scaleY;
+        const shrink = Math.min(1, Math.sqrt(MAX_NATIVE_CANVAS_PIXELS / pixels));
+        const scaleX = native.scaleX * shrink;
+        const scaleY = native.scaleY * shrink;
+        return {
+          width: Math.max(1, Math.round(base.width * scaleX)),
+          height: Math.max(1, Math.round(base.height * scaleY)),
+          viewport: page.getViewport({ scale: scaleX }),
+          transform: [1, 0, 0, scaleY / scaleX, 0, 0], // ページ寸法の丸めで縦横の倍率がわずかに違う分
+          clamped: shrink < 1,
+          fallback: false,
+        };
+      }
+      const fallback = setting === 'native';
+      const { dpi, clamped } = clampDpiToSafeCanvas(fallback ? NATIVE_FALLBACK_DPI : Number(setting), base.width, base.height);
+      const viewport = page.getViewport({ scale: dpi / 72 }); // PDFの座標単位(pt, 72dpi基準)を変換
+      return { width: Math.ceil(viewport.width), height: Math.ceil(viewport.height), viewport, clamped, fallback };
     }
 
     dropZone.addEventListener('click', e => { if (e.target !== fileInput) fileInput.click(); });
@@ -394,7 +479,7 @@
       return m > 0 ? `${m}分${s}秒` : `${s}秒`;
     }
 
-    // ── PDF → PNG（指定したDPIで描画。PNG符号化は可逆だが、PDF→ラスター化は不可逆） ──
+    // ── PDF → PNG（指定したDPIか元の画素数で描画。PNG符号化は可逆だが、PDF→ラスター化は不可逆） ──
     // 1ページずつ描画→PNG化→(必要なら)ZIPへ追加→そのページのメモリを解放、を繰り返す。
     // pdf.jsはgetPage()したページを内部キャッシュし続けるため、page.cleanup()を呼ばないと
     // ページ数の多い/高解像度なPDFでメモリが増え続け、途中でタブが落ちて処理が止まる。
@@ -413,6 +498,7 @@
         const zip = numPages > 1 ? new JSZip() : null;
         let singleBlob = null;
         let clampedCount = 0;
+        let fallbackCount = 0;
         const failedPages = [];
         const startTime = Date.now();
 
@@ -431,17 +517,15 @@
           try {
             const blob = await withTimeout((async () => {
               const page = await pdfDoc.getPage(i);
-              const pageSizePt = page.getViewport({ scale: 1 });
-              const { dpi, clamped } = clampDpiToSafeCanvas(Number(outputDpiEl.value), pageSizePt.width, pageSizePt.height);
+              const { width, height, viewport, transform, clamped, fallback } = await planRaster(page, outputDpiEl.value);
               if (clamped) clampedCount++;
+              if (fallback) fallbackCount++;
 
-              const scale = dpi / 72; // PDFの座標単位(pt, 72dpi基準)を検出DPIへ変換
-              const viewport = page.getViewport({ scale });
               const canvas = document.createElement('canvas');
-              canvas.width = Math.ceil(viewport.width);
-              canvas.height = Math.ceil(viewport.height);
+              canvas.width = width;
+              canvas.height = height;
               const ctx = canvas.getContext('2d');
-              await page.render({ canvasContext: ctx, viewport }).promise;
+              await page.render({ canvasContext: ctx, viewport, transform }).promise;
 
               const result = await canvasToPngBlob(canvas); // PNGは可逆圧縮
 
@@ -471,6 +555,7 @@
         progressEl.value = 100;
         const note = [
           clampedCount ? `${clampedCount}ページは安全のため解像度を自動的に下げました。` : '',
+          fallbackCount ? `${fallbackCount}ページは画像が主体でなく元の画素数が無いため、${NATIVE_FALLBACK_DPI} DPIで描画しました。` : '',
           failedPages.length ? `${failedPages.length}ページ(${failedPages.join(', ')})の変換に失敗したためスキップしました。` : '',
         ].filter(Boolean).join(' ');
 

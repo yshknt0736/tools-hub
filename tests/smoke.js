@@ -112,6 +112,11 @@ const names = ['md-folder-combiner', 'image-to-pdf', 'pdf-to-image', 'scientific
         assert(fs.statSync(await download.path()).size > 100);
         const png = fs.readFileSync(await download.path());
         assert(png.readUInt32BE(16) > 700 && png.readUInt32BE(16) < 1000, '96 DPI output width');
+        await page.locator('#output-dpi').selectOption('native');
+        const nativePromise = page.waitForEvent('download');
+        await page.locator('#btn-convert').click();
+        const nativePng = fs.readFileSync(await (await nativePromise).path());
+        assert.deepStrictEqual([nativePng.readUInt32BE(16), nativePng.readUInt32BE(20)], [794, 1123], 'native output keeps the image pixel size');
       }
       assert.deepStrictEqual(errors, [], `${name}: browser errors: ${errors.join('; ')}`);
       console.log(`${name}: OK`);
